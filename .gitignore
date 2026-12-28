@@ -1,0 +1,13 @@
+node_modules/
+dist/
+src-tauri/target/
+*.log
+.idea/
+.vscode/
+
+src-tauri/gen/schemas/
+*.pfx
+*.key
+.env
+.env.*
+release-assets/
