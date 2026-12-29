@@ -5,6 +5,9 @@ import type {FileViewMode} from "./FileList";
 import {fileMatches} from "./experience";
 import type {FileScope} from "./experience";
 import type {VersionManifest,DetachedTarget} from "./types/git";
+import {WorkspaceCache,nearestRegisteredParent,normalizedRepoPath,isRepoAncestor} from "./workspaceCache";
+import {emptyRepoSession} from "./repoSession";
+import type {RepoSession,WorkspaceTab} from "./repoSession";
 import { DiffView, DiffDetails } from "./DiffView";
 import {defaultDiff,comparisonRequest} from "./types/git";
 import type {DiffRequest,DiffListing,DiffFile,DiffPreview,ComparisonPlan} from "./types/git";
@@ -49,6 +52,8 @@ function FileGroup({ title, rows, index, selected, setSelected, disabled, action
 export function App() {
   const [fileView,setFileView]=useFileViewMode();
   const loadedPages=useRef(new Set<string>());
+  const workspaceCache=useRef(new WorkspaceCache<RepoSession>());
+  const [cachedView,setCachedView]=useState(false);
   const [settings, setSettings] = useState<Settings>(emptySettings);
   const [status, setStatus] = useState<Status | null>(null);
   const [remote, setRemote] = useState("");
@@ -61,10 +66,12 @@ export function App() {
   const [message, setMessage] = useState("");
   const [detachedTargets,setDetachedTargets]=useState<DetachedTarget[]|null>(null);
   const [detachedRef,setDetachedRef]=useState("");
+  const [lastPublished,setLastPublished]=useState<RepoSession["lastPublished"]>(null);
+  const [returnedFrom,setReturnedFrom]=useState<string|null>(null);
   const [selectedStaged, setSelectedStaged] = useState<string[]>([]);
   const [selectedWork, setSelectedWork] = useState<string[]>([]);
   const [selectedUntracked, setSelectedUntracked] = useState<string[]>([]);
-  const [tab, setTab] = useState<"changes"|"branches"|"history"|"submodules"|"diff"|"manifest">("changes");
+  const [tab, setTab] = useState<WorkspaceTab>("changes");
   const [branchListing,setBranchListing]=useState<BranchListing|null>(null);
   const [branchPreview,setBranchPreview]=useState<BranchInfo|null>(null);
   const [branchSelection,setBranchSelection]=useState<string[]>([]);
@@ -90,6 +97,7 @@ export function App() {
   const [pending, setPending] = useState<Pending | null>(null);
   const repo = settings.repos.find(r => r.id === settings.selected);
   const id = repo?.id;
+  const parentRepo=repo?nearestRegisteredParent(settings.repos,repo):undefined;
   const locked = !!busy || !!pending;
   const {stagedRows,workRows,newRows,conflictRows}=useMemo(()=>({
     stagedRows:status?.changes.filter(staged)??[],workRows:status?.changes.filter(c=>unstaged(c)&&!c.untracked)??[],newRows:status?.changes.filter(c=>c.untracked)??[],conflictRows:status?.changes.filter(c=>c.conflict)??[]
@@ -111,6 +119,17 @@ export function App() {
     if (!reply.ok) throw new Error(reply.message || "Git 操作失败");
     return reply.data;
   }
+  function captureSession():RepoSession{
+    return {tab,status,remote,lastRefresh,message,detachedTargets,detachedRef,lastPublished,selectedStaged,selectedWork,selectedUntracked,branchListing,branchPreview,branchSelection,comparison,commits,nextOffset,commitPreview,subTree,selectedSub,diffRequest,diffListing,diffFile,diffPreview,manifest,fileQuery,fileScope,customSuffix,loadedPages:[...loadedPages.current]};
+  }
+  function restoreSession(s:RepoSession,page:WorkspaceTab=s.tab){
+    loadedPages.current=new Set(s.loadedPages);setTab(page);setStatus(s.status);setRemote(s.remote);setLastRefresh(s.lastRefresh);setMessage(s.message);
+    setDetachedTargets(s.detachedTargets);setDetachedRef(s.detachedRef);setLastPublished(s.lastPublished);setSelectedStaged(s.selectedStaged);setSelectedWork(s.selectedWork);setSelectedUntracked(s.selectedUntracked);
+    setBranchListing(s.branchListing);setBranchPreview(s.branchPreview);setBranchSelection(s.branchSelection);setComparison(s.comparison);setCommits(s.commits);setNextOffset(s.nextOffset);setCommitPreview(s.commitPreview);
+    setSubTree(s.subTree);setSelectedSub(s.selectedSub);setSubPlan(null);setSubReport(null);setDiffRequest(s.diffRequest);setDiffListing(s.diffListing);setDiffFile(s.diffFile);setDiffPreview(s.diffPreview);setManifest(s.manifest);
+    setFileQuery(s.fileQuery);setFileScope(s.fileScope);setCustomSuffix(s.customSuffix);
+  }
+  function invalidateRelated(){if(repo)workspaceCache.current.invalidateRelated(repo.path,repo.id);}
   function clearSelection() { setSelectedStaged([]); setSelectedWork([]); setSelectedUntracked([]); }
   function clearVersions() {setBranchListing(null);setBranchPreview(null);setCommits([]);setNextOffset(null);setCommitPreview(null);setSubTree(null);setSelectedSub(null);setSubPlan(null);setSubReport(null);}
   function clearDiff(){loadedPages.current.delete("diff");setDiffListing(null);setDiffFile(null);setDiffPreview(null);}
@@ -155,6 +174,7 @@ export function App() {
     const data=report(await git.versions(target),target);
     if(!data)throw new Error("未返回分支列表");
     setBranchListing(data);loadedPages.current.add("branches");
+    setBranchPreview(old=>old?data.branches.find(b=>b.reference===old.reference)??null:null);
     setBranchSelection(old=>old.filter(ref=>data.branches.some(b=>b.reference===ref)));
   }
   async function loadHistory(target:string, offset=0) {
@@ -162,26 +182,50 @@ export function App() {
     if(!data)throw new Error("未返回提交历史");
     setCommits(old=>offset ? [...old,...data.commits.filter(c=>!old.some(o=>o.oid===c.oid))] : data.commits);
     setNextOffset(data.nextOffset);loadedPages.current.add("history");
+    if(!offset)setCommitPreview(old=>old?data.commits.find(c=>c.oid===old.oid)??null:null);
   }
   async function loadSubmodules(target:string) {
     const data=report(await git.submodules(target),target);
     if(!data)throw new Error("未返回 Submodule 状态树");
     setSubTree(data);loadedPages.current.add("submodules");
+    setSelectedSub(old=>old&&flattenSubmodules(data.nodes).some(n=>n.key===old)?old:null);
   }
-  async function refresh(target: string, page:typeof tab=tab) {
-    loadedPages.current.clear();clearVersions();clearDiff();setManifest(null);setDetachedTargets(null);setDetachedRef("");
-    try {
-      const data = report(await git.status(target), target);
-      if (!data) throw new Error("Git 未返回状态");
-      setStatus(data);setLastRefresh(new Date().toLocaleTimeString());
-      setRemote(old => data.upstreamRemote && data.remotes.includes(data.upstreamRemote) ? data.upstreamRemote : data.remotes.includes(old) ? old : data.remotes[0] ?? "");
-      clearSelection();
-    } catch(e) { setStatus(null);setLastRefresh(null); setRemote(""); clearSelection(); if(page==="submodules")await loadSubmodules(target); throw e; }
+  async function loadPage(target:string,page:WorkspaceTab,request:DiffRequest,path?:string){
     if(page==="branches")await loadBranches(target);
     if(page==="history")await loadHistory(target);
     if(page==="submodules")await loadSubmodules(target);
     if(page==="manifest")await loadManifest(target);
-    if(page==="diff"&&(!["compare","commit"].includes(diffRequest.mode)||diffRequest.right.trim())&&(diffRequest.mode!=="compare"||diffRequest.left.trim()))await loadDiff(target,diffRequest,diffFile?.path);
+    if(page==="diff"&&(!["compare","commit"].includes(request.mode)||request.right.trim())&&(request.mode!=="compare"||request.left.trim()))await loadDiff(target,request,path);
+  }
+  async function refresh(target: string, page:WorkspaceTab=tab, session:RepoSession=captureSession()) {
+    // Keep the cached screen visible during the status read; controls remain locked.
+    loadedPages.current.clear();setSubPlan(null);setSubReport(null);setDetachedTargets(null);setDetachedRef("");
+    try {
+      const data = report(await git.status(target), target);
+      if (!data) throw new Error("Git 未返回状态");
+      setStatus(data);setLastRefresh(new Date().toLocaleTimeString());setCachedView(false);
+      setRemote(data.remotes.includes(session.remote)?session.remote:data.upstreamRemote&&data.remotes.includes(data.upstreamRemote)?data.upstreamRemote:data.remotes[0]??"");
+      clearSelection();
+    } catch(e) {
+      setStatus(null);setLastRefresh(null);setCachedView(false);setRemote("");clearSelection();clearVersions();clearDiff();setManifest(null);
+      if(page==="submodules")await loadSubmodules(target);throw e;
+    }
+    // All previously read pages are invalid after a Git mutation/manual refresh.
+    // Refresh the visible page only; the rest load lazily.
+    if(page!=="branches"){setBranchListing(null);setBranchPreview(null);}
+    if(page!=="history"){setCommits([]);setNextOffset(null);setCommitPreview(null);}
+    if(page!=="submodules")setSubTree(null);
+    if(page!=="diff")clearDiff();
+    if(page!=="manifest")setManifest(null);
+    try{await loadPage(target,page,session.diffRequest,session.diffFile?.path);}
+    catch(e){
+      if(page==="branches"){setBranchListing(null);setBranchPreview(null);}
+      if(page==="history"){setCommits([]);setNextOffset(null);setCommitPreview(null);}
+      if(page==="submodules")setSubTree(null);
+      if(page==="diff")clearDiff();
+      if(page==="manifest")setManifest(null);
+      throw e;
+    }
   }
   async function run(label: string, fn: () => Promise<void>) {
     if (busyRef.current) return;
@@ -190,12 +234,32 @@ export function App() {
     catch(e) { setNotice({kind:"error",text:e instanceof Error ? e.message : String(e)}); setLogsOpen(true); }
     finally { busyRef.current=false; setBusy(""); }
   }
-  async function applySettings(data: Settings | null, page:typeof tab=tab==="diff"?"changes":tab) {
+  async function applySettings(data: Settings | null, page?:WorkspaceTab) {
     if (!data) throw new Error("未返回仓库列表");
-    setDetachedTargets(null);setDetachedRef("");setSettings(data); setStatus(null);setLastRefresh(null); setMessage(""); setRemote(""); clearSelection(); clearVersions();
-    setBranchSelection([]);setComparison(null);
-    loadedPages.current.clear();setTab(page);setDiffRequest(defaultDiff());clearDiff();setManifest(null);
-    if (data.selected) await refresh(data.selected,page);
+    const cache=workspaceCache.current;
+    if(repo&&data.repos.some(r=>r.id===repo.id))cache.save(repo.id,repo.path,captureSession(),!status);
+    cache.prune(data.repos.map(r=>r.id));setSettings(data);setReturnedFrom(null);
+    if(data.selected===id&&id){
+      if(page&&page!==tab){setTab(page);if(!loadedPages.current.has(page))await loadPage(id,page,diffRequest);}
+      return;
+    }
+    const target=data.selected;
+    const entry=target?cache.get(target):undefined;
+    const session=entry?.session??emptyRepoSession();
+    const next=page??session.tab;
+    restoreSession(session,next);setCachedView(!!entry?.session.status);
+    if(!target)return;
+    if(!entry||entry.stale||!session.status){await refresh(target,next,session);return;}
+    if(!loadedPages.current.has(next))await loadPage(target,next,session.diffRequest,session.diffFile?.path);
+  }
+  function selectWorkspace(target:string,page?:WorkspaceTab,childPath?:string){
+    if(locked||target===id)return;
+    const cached=workspaceCache.current.get(target);
+    void run(cached&&!cached.stale?"切换仓库":"切换并更新仓库",async()=>{
+      await applySettings(report(await git.select(target),target),page);
+      if(childPath){setReturnedFrom(childPath);setFileQuery("");setFileScope("all");setCustomSuffix("");clearSelection();}
+      setNotice({kind:"success",text:cached&&!cached.stale&&cached.session.status?"已切换仓库 · 复用已读取数据":"已切换仓库"});
+    });
   }
   useEffect(() => { void run("读取配置", async () => { await applySettings(await git.list()); }); }, []);
   async function addRepo() {
@@ -211,6 +275,7 @@ export function App() {
   }
   async function mutate(label: string, action: () => Promise<Reply<null>>, clearMessage = false) {
     if (!id) return;
+    invalidateRelated();
     let failure: unknown;
     try { report(await action(), id); if(clearMessage) setMessage(""); }
     catch(e){failure=e;}
@@ -245,6 +310,7 @@ export function App() {
       if(!plan)throw new Error("未返回发布计划");
       const details=repo!.path+"\n当前游离 HEAD："+plan.head+"\n目标："+plan.target.remote+" / "+plan.target.destination+"\n远端当前提交："+plan.target.oid+"\n"+plan.urls.join("\n")+"\n\n已有待推送提交："+plan.outgoing+" 个\n将暂存并提交全部 "+plan.changes.length+" 个当前修改（含未跟踪文件、筛选隐藏项；不包含忽略文件）：\n"+plan.changes.map(c=>(c.untracked?"[新文件] ":c.index+c.worktree+" ")+(c.originalPath?c.originalPath+" → ":"")+c.path).join("\n")+"\n\n"+(plan.changes.length?"提交说明："+msg+"\n\n":"")+"仅更新所选远端分支（非强制推送），保持 Detached HEAD。不修改父仓库的 Index 或提交。执行时复核 HEAD、Index、文件状态和远端版本；文件内容以执行时为准。若提交成功但推送失败，保留本地提交，可重新选择目标重试。";
       setPending({title:"确认游离 HEAD 提交并推送",label:plan.changes.length?"暂存、提交并推送":"推送已有提交",details,action:async()=>{
+        invalidateRelated();
         let result;
         try{result=report(await git.publishDetached(id,ref,plan.fingerprint,msg),id);}
         catch(e){try{await refresh(id);}catch{}throw e;}
@@ -253,7 +319,8 @@ export function App() {
         let refreshError="";
         try{await refresh(id);}catch(e){refreshError="；状态刷新失败："+String(e);}
         if(result.verified){
-          setNotice({kind:refreshError?"error":"success",text:"远端已验证："+result.remote+"/"+result.destination.replace("refs/heads/","")+" = "+short(result.oid)+refreshError});
+          setLastPublished({oid:result.oid,remote:result.remote,destination:result.destination});
+          setNotice({kind:refreshError?"error":"success",text:"远端已验证："+result.remote+"/"+result.destination.replace("refs/heads/","")+" = "+short(result.oid)+" · HEAD 已同步，无需重新 checkout"+refreshError});
         }else{
           setNotice({kind:"error",text:(result.committed?"本地提交已保留 "+short(result.oid)+"；":"")+(result.pushed?"推送已执行但未验证：":"未确认推送成功：")+(result.warning??"请检查日志")+refreshError});
           setLogsOpen(true);
@@ -325,6 +392,7 @@ export function App() {
       const title=actionName(request.action);
       const targets=plan.targets.map(t=>t.key+"\n  父 HEAD: "+(t.headOid??"—")+"\n  Index 目标: "+(t.indexOid??"—")+"\n  Actual: "+(t.actualOid??"未初始化")+"\n  声明 URL: "+(t.declaredUrl??"未知")+"\n  配置 URL: "+(t.configuredUrl??"未登记")+"\n  Fetch URL: "+(t.fetchUrls.join(", ")||"未知")+(t.childrenUnknown?"\n  子树未知":"")).join("\n\n");
       setPending({title:"确认 "+title,label:title,details:repo!.path+"\n范围："+(request.key??"整个仓库")+(request.recursive?" · 包含后代":" · 不递归")+"\n\n"+plan.warnings.join("\n")+"\n\n"+targets,action:async()=>{
+        invalidateRelated();
         let data:SubmoduleReport|null=null;
         let failure:unknown;
         try{data=report(await git.runSubmodules(id,request,plan.fingerprint),id);}
@@ -347,14 +415,19 @@ export function App() {
     });
   }
   function openSubmoduleRepo(key:string,comparison?:DiffRequest){
-    if(!id)return;
+    if(!id||locked)return;
+    const node=flattenSubmodules(subTree?.nodes??[]).find(n=>n.key===key&&n.initialized);
+    const registered=node?settings.repos.find(r=>normalizedRepoPath(r.path)===normalizedRepoPath(node.diskPath)):undefined;
+    if(registered&&!comparison){selectWorkspace(registered.id);return;}
+    if(registered&&comparison){void run("打开已登记子模块并比较",async()=>{const data=report(await git.select(registered.id),registered.id);await applySettings(data,"changes");setComparison(null);setTab("diff");setDiffRequest(comparison);await loadDiff(registered.id,comparison);});return;}
     setPending({title:comparison?"打开子模块并比较":"打开子模块仓库",label:"打开",details:repo!.path+"\n"+key+"\n\n将这个已初始化的子模块加入仓库列表并切换操作目标；不改变 Git HEAD。"+(comparison?"\n父 Index 目标 → 实际 HEAD\n"+comparison.left+" → "+comparison.right:""),action:async()=>{
       const data=report(await git.openSubmoduleRepo(id,key),id);
       if(!data?.selected)throw new Error("未返回子模块仓库");
-      await applySettings(data,"changes");
+      await applySettings(data,comparison?"changes":undefined);
       if(comparison){
+        setComparison(null);
         setTab("diff");setDiffRequest(comparison);await loadDiff(data.selected,comparison);
-      }else setTab("changes");
+      }
       setNotice({kind:"success",text:comparison?"已打开子模块并比较":"已打开子模块仓库"});
     }});
   }
@@ -368,7 +441,7 @@ export function App() {
   }
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if(e.key==="F5"){ e.preventDefault(); if(id && !locked) void run("刷新",async()=>{await refresh(id);setNotice({kind:"success",text:"状态已刷新"});}); }
+      if(e.key==="F5"){ e.preventDefault(); if(id && !locked) void run("刷新",async()=>{invalidateRelated();await refresh(id);setNotice({kind:"success",text:"状态已刷新"});}); }
       if(e.ctrlKey&&e.key.toLowerCase()==="p"){e.preventDefault();if(!locked){const el=document.querySelector<HTMLInputElement>("[data-quick-search]");if(el)el.focus();else if(id){chooseTab("history");setTimeout(()=>document.querySelector<HTMLInputElement>("[data-quick-search]")?.focus(),100);}}}
       if(e.ctrlKey&&e.key==="Enter"&&tab==="changes"){e.preventDefault();commit();}
       if(e.altKey&&/^[1-6]$/.test(e.key)){e.preventDefault();chooseTab((["changes","branches","history","submodules","diff","manifest"] as const)[Number(e.key)-1]);}
@@ -377,17 +450,19 @@ export function App() {
     };
     window.addEventListener("keydown",handler);return ()=>window.removeEventListener("keydown",handler);
   });
+  const returnedLinks=returnedFrom&&repo?status?.changes.filter(c=>c.submodule&&(normalizedRepoPath(repo.path+"/"+c.path)===normalizedRepoPath(returnedFrom)||isRepoAncestor(repo.path+"/"+c.path,returnedFrom)))??[]:[];
   const pullEnabled=!!status?.branch && !!status?.oid && !!status?.upstreamRemote && !!status?.upstreamRef && status.remotes.includes(status.upstreamRemote) && status.changes.length===0;
   return <div className="app">
     <header className="toolbar">
       <div className="brand"><span className="brand-mark">GN</span><strong>GitNest</strong></div>
       <div className="target"><strong>{repo?.name ?? "未选择仓库"}</strong><small title={repo?.path}>{repo?.path ?? "本地版本管理"}</small></div>
       <div className="toolbar-actions">
+        {parentRepo&&<button className="parent-return" disabled={locked} title={"返回 "+parentRepo.path+" 的 Changes，检查子模块版本指针；不自动暂存"} onClick={()=>selectWorkspace(parentRepo.id,"changes",repo?.path)}>↑ 返回上级</button>}
         <label className="remote-label">Remote <select aria-label="远端" value={remote} disabled={locked || !status?.remotes.length} onChange={e=>setRemote(e.target.value)}><option value="" disabled>无远端</option>{status?.remotes.map(r=><option key={r}>{r}</option>)}</select></label>
         <button disabled={locked || !id || !remote || !status} onClick={()=>void run("Fetch",()=>mutate("Fetch",()=>git.fetch(id!,remote)))}>Fetch</button>
         <button title="工作区必须干净且已配置上游" disabled={locked || !pullEnabled} onClick={pull}>Pull</button>
         <button disabled={locked || !status?.branch || !status?.oid || !remote} onClick={push}>Push</button>
-        <button title="刷新当前仓库 (F5)。外部修改后请刷新；切换窗口不会主动读取。" disabled={locked || !id} onClick={()=>void run("刷新",async()=>{await refresh(id!);setNotice({kind:"success",text:"状态已刷新"});})}>刷新</button>
+        <button title="刷新当前仓库 (F5)。外部修改后请刷新；切换窗口不会主动读取。" disabled={locked || !id} onClick={()=>void run("刷新",async()=>{invalidateRelated();await refresh(id!);setNotice({kind:"success",text:"状态已刷新"});})}>刷新</button>
       </div>
     </header>
     <div className={"workspace layout-"+layout}>
@@ -396,7 +471,7 @@ export function App() {
         <input className="repo-filter" type="search" placeholder="搜索仓库…" value={repoQuery} onChange={e=>setRepoQuery(e.target.value)} aria-label="搜索仓库"/>
         <div className="repo-list">
           {settings.repos.filter(r=>(r.name+" "+r.path).toLowerCase().includes(repoQuery.toLowerCase())).map(r=><div className={"repo-item "+(r.id===id?"active":"")} key={r.id}>
-            <button disabled={locked} className="repo-select" aria-current={r.id===id?true:undefined} onClick={()=>{if(r.id===id)return;void run("切换仓库",async()=>{await applySettings(report(await git.select(r.id),r.path));setNotice({kind:"success",text:"已切换仓库"});});}}><span className="repo-icon">◇</span><span><strong>{r.name}</strong><small title={r.path}>{r.path}</small></span></button>
+            <button disabled={locked} className="repo-select" aria-current={r.id===id?true:undefined} onClick={()=>selectWorkspace(r.id)}><span className="repo-icon">◇</span><span><strong>{r.name}{r.id!==id&&workspaceCache.current.get(r.id)?.stale&&<span className="repo-stale"> · 待刷新</span>}</strong><small title={r.path}>{r.path}</small></span></button>
             <button title="仅从列表移除，不删除磁盘文件" className="remove" disabled={locked} onClick={()=>setPending({title:"从列表移除仓库",label:"移除",details:r.path+"\n不会删除磁盘文件。",action:async()=>{await applySettings(report(await git.remove(r.id),r.path));}})}>×</button>
           </div>)}
           {!settings.repos.length && <div className="sidebar-empty">尚未添加仓库</div>}
@@ -417,6 +492,7 @@ export function App() {
           tab==="history"?<HistoryView key={id} commits={commits} nextOffset={nextOffset} selected={commitPreview} onSelect={c=>{setCommitPreview(c);}} onFind={findCommit} onMore={()=>{if(id&&nextOffset!==null)void run("加载历史",()=>loadHistory(id,nextOffset));}} disabled={locked}/>:
           <div className="changes" key={id}><div className="changes-file-controls"><FileViewToggle mode={fileView} onChange={setFileView}/></div>
             <FileFilter query={fileQuery} scope={fileScope} custom={customSuffix} onChange={filterFiles} count={visibleStaged.length+visibleWork.length+visibleNew.length+visibleConflicts.length} total={stagedRows.length+workRows.length+newRows.length+conflictRows.length}/>
+            {returnedFrom&&<section className="return-summary"><div><strong>已返回上级仓库</strong><button className="small" onClick={()=>setReturnedFrom(null)}>关闭</button></div><p className="hint" title={returnedFrom}>{returnedLinks.length?"检测到相关子模块状态变化。检查并暂存相应 gitlink 后，再提交父仓库。":"当前未检测到对应子模块状态变化。如果是多级子模块，请先检查中间层父仓库是否已提交其 gitlink。"}</p>{returnedLinks.map(c=><button key={c.path} className="small" onClick={()=>filterFiles(c.path,"all","")}>定位 {c.path}</button>)}</section>}
             {hiddenStaged>0&&<p className="warning">筛选隐藏了 {hiddenStaged} 个已暂存文件；Commit 仍提交全部 {stagedRows.length} 个文件。</p>}
             <div className="summary"><div><strong>{stagedRows.length}</strong><span>已暂存</span></div><div><strong>{workRows.length}</strong><span>未暂存</span></div><div><strong>{newRows.length}</strong><span>未跟踪</span></div><div><strong className={conflictRows.length?"danger":""}>{conflictRows.length}</strong><span>冲突</span></div></div>
             <FileGroup mode={fileView} searching={searching} title="已暂存" rows={visibleStaged} index selected={selectedStaged} setSelected={setSelectedStaged} disabled={locked} action={p=>stage(p,true)} onDiff={c=>openDiff({...defaultDiff(),mode:"staged"},c.path)}/>
@@ -434,6 +510,7 @@ export function App() {
           {status && !status.branch && <section className="detached-publish">
             <h2>Detached HEAD 发布</h2>
             <p className="hint">将全部当前修改提交，并推送至明确选择的远端分支。保持游离 HEAD；父仓库需另行提交子模块指针。</p>
+            {lastPublished?.oid===status.oid&&!status.changes.length&&<div className="published-summary"><strong>上次发布已验证</strong><span>{lastPublished.remote}/{lastPublished.destination.replace("refs/heads/","")} · {short(lastPublished.oid)}</span><p>当前 HEAD 已是该次发布的提交，不需要重新 checkout 远端分支。</p>{parentRepo&&<button className="primary" disabled={locked} onClick={()=>selectWorkspace(parentRepo.id,"changes",repo?.path)}>返回上级检查指针</button>}</div>}
             <button disabled={locked||!status.oid} onClick={readDetachedTargets}>{detachedTargets?"重新读取候选分支":"读取可推送分支"}</button>
             {detachedTargets&&<><label>目标远端分支<select aria-label="Detached HEAD 推送目标" value={detachedRef} disabled={locked} onChange={e=>setDetachedRef(e.target.value)}><option value="">请选择远端分支</option>{detachedTargets.map(t=><option key={t.reference} value={t.reference}>{t.reference.replace("refs/remotes/","")} · {t.direct?"直接指向":"祖先 / 待推送提交"}</option>)}</select></label>
             {!detachedTargets.length&&<p className="warning">没有可快进的候选分支；请先 Fetch 并检查版本。</p>}
@@ -444,7 +521,7 @@ export function App() {
         </div>}
       </aside>
     </div>
-    <footer className={"statusbar "+notice.kind}><span className="status-dot"/><span className="notice" title={notice.text}>{busy ? busy+" · 执行中…" : notice.text}</span>{lastRefresh&&<span className="last-refresh" title="上次读取仓库状态时间；切换页签使用缓存，外部修改请按 F5。">状态 {lastRefresh}</span>}<button onClick={()=>setLogsOpen(!logsOpen)}>{logsOpen?"收起":"展开"}日志 ({logs.length})</button></footer>
+    <footer className={"statusbar "+notice.kind}><span className="status-dot"/><span className="notice" title={notice.text}>{busy ? busy+" · 执行中…" : notice.text}</span>{lastRefresh&&<span className="last-refresh" title="上次读取仓库状态时间；切换仓库/页签优先使用会话缓存。外部修改请按 F5。">{cachedView?"缓存 · ":""}状态 {lastRefresh}</span>}<button onClick={()=>setLogsOpen(!logsOpen)}>{logsOpen?"收起":"展开"}日志 ({logs.length})</button></footer>
     {logsOpen && <div className="log-panel"><div className="log-header"><strong>Git 操作日志</strong><button disabled={!!busy} onClick={()=>setLogs([])}>清空</button></div>{!logs.length && <p className="muted">没有命令日志</p>}{logs.map((l,i)=><div className="log-entry" key={i}><div><span className={l.exitCode===0?"good":"danger"}>{l.exitCode===0?"OK":"EXIT "+(l.exitCode??"—")}</span> <span>{l.time} · {l.durationMs}ms</span> <code>{l.command}</code></div><small>{l.repo}</small>{l.output && <pre>{l.output}</pre>}</div>)}</div>}
     {pending && <div className="modal-backdrop" role="presentation"><section className="modal" role="dialog" aria-modal="true" aria-label={pending.title}><h2>{pending.title}</h2><pre>{pending.details}</pre><div className="modal-actions"><button onClick={()=>setPending(null)}>取消</button><button className="primary" onClick={confirm}>{pending.label}</button></div></section></div>}
   </div>;

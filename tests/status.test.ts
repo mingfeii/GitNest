@@ -126,3 +126,37 @@ test("tree handles case-sensitive directories, same basenames and renamed file i
   assert.equal(tree.find(n=>n.path==="back\\slash.sv")?.kind,"file");
   assert.equal(visibleFileRows(tree,()=>true).filter(r=>r.node.kind==="file").length,4);
 });
+
+import {WorkspaceCache,nearestRegisteredParent,relatedRepoPaths,normalizedRepoPath,isRepoAncestor} from "../src/workspaceCache.ts";
+test("workspace cache preserves independent repo sessions without re-reading other checkouts",()=>{
+  const cache=new WorkspaceCache<{tab:string;draft:string;loadedPages:string[]}>();
+  const parent={tab:"submodules",draft:"parent draft",loadedPages:["submodules","branches"]};
+  const child={tab:"diff",draft:"child draft",loadedPages:["diff","history"]};
+  cache.save("a","C:\\work\\camera",parent);
+  cache.save("b","C:\\work\\camera\\lib\\rtl",child);
+  assert.equal(cache.get("a")?.session,parent);assert.equal(cache.get("b")?.session,child);
+  assert.equal(cache.get("a")?.stale,false);assert.equal(cache.get("b")?.stale,false);
+  cache.invalidateRelated("C:\\work\\camera\\lib\\rtl","b");
+  assert.equal(cache.get("a")?.stale,true);assert.equal(cache.get("b")?.stale,false);
+  assert.equal(cache.get("a")?.session.draft,"parent draft");
+  cache.save("a","C:\\work\\camera",parent);
+  assert.equal(cache.get("a")?.stale,false);
+  cache.prune(["b"]);assert.equal(cache.get("a"),undefined);assert.equal(cache.get("b")?.session,child);
+});
+test("related repository invalidation handles nested checkouts without touching siblings or prefix matches",()=>{
+  const c=new WorkspaceCache<string>();
+  c.save("parent","C:/fpga/main","parent");c.save("child","C:/fpga/main/lib/rtl","child");
+  c.save("nested","C:/fpga/main/lib/rtl/vendor","nested");c.save("sibling","C:/fpga/main/lib/other","sibling");c.save("prefix","C:/fpga/main_backup","backup");
+  c.invalidateRelated("c:\\FPGA\\main\\lib\\rtl","child");
+  assert.equal(c.get("parent")?.stale,true);assert.equal(c.get("nested")?.stale,true);
+  assert.equal(c.get("child")?.stale,false);assert.equal(c.get("sibling")?.stale,false);assert.equal(c.get("prefix")?.stale,false);
+  assert.equal(relatedRepoPaths("C:/fpga/main_backup","C:/fpga/main"),false);
+});
+test("return parent finds the nearest registered ancestor and normalizes canonical Windows paths",()=>{
+  const repos=[{id:"root",path:"F:/work/project"},{id:"mid",path:"F:\\work\\project\\lib\\mid"},{id:"leaf",path:"\\\\?\\F:\\work\\project\\lib\\mid\\ip\\leaf"},{id:"other",path:"F:/work/project2"}];
+  assert.equal(nearestRegisteredParent(repos,repos[2])?.id,"mid");
+  assert.equal(nearestRegisteredParent(repos,repos[0]),undefined);
+  assert.equal(normalizedRepoPath("\\\\?\\UNC\\SERVER\\Share\\Project"),"//server/share/project");
+  assert.equal(isRepoAncestor("F:/work/project","F:/work/project2"),false);
+  assert.equal(isRepoAncestor("/home/A","/home/a/repo"),false);
+});
