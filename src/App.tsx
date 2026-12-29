@@ -476,7 +476,7 @@ export function App() {
           </div>)}
           {!settings.repos.length && <div className="sidebar-empty">尚未添加仓库</div>}
         </div>
-        <div className="sidebar-bottom">GitNest v0.3.0 · M5</div>
+        <div className="sidebar-bottom">GitNest v0.3.2 · M5</div>
       </aside>
       <main className="main">
         <div className="main-heading"><div><h1>{tab==="changes"?"Changes":tab==="branches"?"Branches":tab==="history"?"History":tab==="diff"?"Diff":tab==="manifest"?"Versions":"Submodules"}</h1><span className="muted">{repo?.name ?? "Local repositories"}</span></div>

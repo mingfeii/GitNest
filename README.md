@@ -54,19 +54,19 @@
 - Versions 页扫描根仓库与所有已知子模块，记录 HEAD、分支、父 HEAD/Index gitlink、实际 OID、dirty/未知状态及可复现性，可导出 JSON/TXT 或复制。清单无绝对路径、URL 或文件内容，不上传；不是原子快照。
 - 高级子模块升级：先独立 Fetch，再根据父本地配置或 Index .gitmodules 与子仓库远端确定本地远端引用，预览并固定 OID，拒绝脏状态或引用变化，确认后仅切换该节点到 detached HEAD，不递归升级、不自动 stage 或 commit。
 
-## v0.3.0 发布
+## v0.3.2 发布
 
 GitHub Actions 在推送版本标签时运行真实 Git 与前端测试、构建 Windows NSIS 安装器并生成 SHA256SUMS.txt，通过后发布 GitHub Release。发布从 main 执行：
 
 ```powershell
-.\scripts\release.ps1 -Publish -Tag v0.3.0
+.\scripts\release.ps1 -Publish -Tag v0.3.2
 # 如需通过本地 HTTP 代理访问 GitHub：
-.\scripts\release.ps1 -Publish -Tag v0.3.0 -HttpProxy http://127.0.0.1:7890
+.\scripts\release.ps1 -Publish -Tag v0.3.2 -HttpProxy http://127.0.0.1:7890
 ```
 
-脚本先检查远端、标签/版本及身份所需的 Git 操作权限，明确提交项目来源文件，创建 tag 并原子推送（不 force）。若远端 main 已存在不兼容历史，推送会拒绝；不要强推。发布流程和安装注意事项见 [v0.3.0 说明](docs/Release-v0.3.0.md)。 [GitHub Actions](https://github.com/mingfeii/GitNest/actions) · [Releases](https://github.com/mingfeii/GitNest/releases)
+脚本先检查远端、标签/版本及身份所需的 Git 操作权限，明确提交项目来源文件，创建 tag 并原子推送（不 force）。若远端 main 已存在不兼容历史，推送会拒绝；不要强推。发布流程和安装注意事项见 [v0.3.2 说明](docs/Release-v0.3.2.md)。 [GitHub Actions](https://github.com/mingfeii/GitNest/actions) · [Releases](https://github.com/mingfeii/GitNest/releases)
 
-如果版本 tag 已存在但未触发 Actions，不必删除或重新创建 tag：在 GitHub Actions 左侧选择 Windows release → Run workflow → Branch: main → tag: v0.3.0（或其他已有版本标签）。工作流检出该标签的源码而非 main 最新源码，执行完整测试、构建和发布；不存在或版本不匹配的标签会失败。该手动入口须先将更新后的工作流推送至默认分支。
+如果版本 tag 已存在但未触发 Actions，不必删除或重新创建 tag：在 GitHub Actions 左侧选择 Windows release → Run workflow → Branch: main → tag: v0.3.2（或其他已有版本标签）。工作流检出该标签的源码而非 main 最新源码，执行完整测试、构建和发布；不存在或版本不匹配的标签会失败。该手动入口须先将更新后的工作流推送至默认分支。
 
 本机开发/打包：
 
