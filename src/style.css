@@ -69,3 +69,19 @@
 .branch-compare-chips{display:flex;gap:5px;flex-wrap:wrap;max-height:90px;overflow:auto}.branch-compare-chips button{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#afd4ed}
 .branch-row{display:flex;align-items:center;gap:8px;padding:0 10px;background:#15212c;border-bottom:1px solid #273647}.branch-row:last-child{border-bottom:0}.branch-row.checked{background:#1d3346}.branch-row .version-row{flex:1;min-width:0;border:0;background:transparent;padding-left:6px;padding-right:6px}.branch-row .version-row.selected{background:#23405a}.branch-row .version-row:hover:not(:disabled){background:#203443}.head-compare{flex-shrink:0;white-space:nowrap;color:#eed199}
 .comparison-navigation{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#182735;border:1px solid #385469;border-radius:6px;padding:9px 11px;flex-shrink:0}.comparison-base{min-width:0;display:flex;flex-direction:column;flex:1;overflow-wrap:anywhere}.comparison-target{display:flex;align-items:center;gap:7px;min-width:0;flex:1;color:#aac1d5;font-size:12px}.comparison-target select{flex:1;min-width:0;max-width:100%}
+
+.changes-file-controls{display:flex;justify-content:flex-end;margin-bottom:6px}
+.file-view-toggle,.file-tree-tools{display:flex;align-items:center;gap:4px;flex-shrink:0}
+.file-view-toggle button.active{background:#244a67;color:#b9e0ff;border-color:#487da5}
+.file-tree-tools{padding:5px 8px;justify-content:flex-end;background:#182532;border-bottom:1px solid #2b3c4b}
+.file-folder{display:flex;align-items:center;gap:8px;min-height:32px;padding-right:10px;border-bottom:1px solid #2b3b4a;background:#192735}
+.file-folder-toggle{display:flex;align-items:center;gap:7px;flex:1;min-width:0;background:transparent;border:0;text-align:left;padding:5px 4px;color:#c3d6e8}
+.file-folder-toggle strong{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+.file-folder-toggle .muted{margin-left:auto;font-size:11px}
+.folder-caret{width:13px;font-size:14px;color:#9ebdd6}
+.folder-icon{position:relative;width:15px;height:11px;flex-shrink:0;background:#b49a60;border-radius:2px}
+.folder-icon:before{content:"";position:absolute;top:-3px;left:1px;width:7px;height:4px;border-radius:2px 2px 0 0;background:#b49a60}
+.file-tree-leaf{min-width:0;border-bottom:1px solid #26323e;background:#15212c}.file-tree-leaf .file-row,.file-tree-leaf .diff-file{border-bottom:0}
+.file-load-more{display:block;width:calc(100% - 16px);margin:7px 8px;font-size:12px}
+
+.last-refresh{color:#8da5b9;white-space:nowrap;font-variant-numeric:tabular-nums;flex-shrink:0}

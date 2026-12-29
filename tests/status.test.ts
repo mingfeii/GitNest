@@ -97,3 +97,32 @@ test("detached comparison pins exact HEAD as A and uses candidate ref as B",()=>
   assert.equal(request.right,b.reference);
   assert.equal(request.mode,"compare");
 });
+
+import {buildFileTree,folderFiles,parentFolders,visibleFileRows} from "../src/fileTree.ts";
+test("file tree groups actual Git paths with recursive counts and preserves exact entries",()=>{
+  const entries=[{path:"rtl/core/a.sv",status:"M"},{path:"rtl/core/b.sv",status:"A"},{path:"rtl/top.sv",status:"D"},{path:"README.md",status:"M"},{path:"constraints/top.xdc",status:"M"}];
+  const tree=buildFileTree(entries);
+  const rtl=tree.find(n=>n.path==="rtl")!;
+  assert.equal(rtl.kind,"folder");if(rtl.kind!=="folder")throw new Error("expected folder");
+  assert.equal(rtl.count,3);
+  assert.deepEqual(folderFiles(rtl).map(f=>f.path),["rtl/core/a.sv","rtl/core/b.sv","rtl/top.sv"]);
+  assert.equal(folderFiles(rtl)[0],entries[0]);
+  assert.deepEqual(parentFolders("rtl/core/a.sv"),["rtl","rtl/core"]);
+});
+test("collapsed directories hide descendants only; filtered trees never include nonmatching files",()=>{
+  const tree=buildFileTree([{path:"rtl/core/a.sv"},{path:"rtl/core/b.sv"},{path:"rtl/top.sv"},{path:"README.md"}]);
+  assert.deepEqual(visibleFileRows(tree,()=>false).map(r=>r.node.path),["rtl","README.md"]);
+  const open=visibleFileRows(tree,p=>p==="rtl");
+  assert.deepEqual(open.map(r=>[r.node.path,r.depth]),[["rtl",0],["rtl/core",1],["rtl/top.sv",1],["README.md",0]]);
+  const filtered=buildFileTree([{path:"rtl/core/b.sv"}]);
+  assert.deepEqual(folderFiles(filtered[0]).map(f=>f.path),["rtl/core/b.sv"]);
+});
+test("tree handles case-sensitive directories, same basenames and renamed file identity",()=>{
+  const renamed={path:"RTL/a.sv",originalPath:"old/a.sv"};
+  const entries=[renamed,{path:"rtl/a.sv",originalPath:null},{path:"rtl/submodule",originalPath:null},{path:"back\\slash.sv",originalPath:null}];
+  const tree=buildFileTree(entries);
+  assert.equal(tree.filter(n=>n.kind==="folder").length,2);
+  assert.equal(folderFiles(tree.find(n=>n.path==="RTL")!)[0],renamed);
+  assert.equal(tree.find(n=>n.path==="back\\slash.sv")?.kind,"file");
+  assert.equal(visibleFileRows(tree,()=>true).filter(r=>r.node.kind==="file").length,4);
+});

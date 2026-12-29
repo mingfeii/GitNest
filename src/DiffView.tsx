@@ -1,4 +1,6 @@
 import {FileFilter} from "./FileFilter";
+import {FileList,FileViewToggle} from "./FileList";
+import type {FileViewMode} from "./FileList";
 import {fileMatches} from "./experience";
 import type {FileScope} from "./experience";
 import {useMemo,useState,useRef} from "react";
@@ -20,7 +22,7 @@ const previewMessages:Record<string,string>={
   "Unmerged file; use Git CLI to inspect the conflict.":"文件尚有冲突，请在终端查看合并差异。"
 };
 const visual=(s:string)=>s.replace(/\r/g,"␍");
-export function DiffView({request,onRequest,listing,file,preview,onCompare,onSelect,disabled,comparison,onComparisonTarget,onManual}:{request:DiffRequest;onRequest:(r:DiffRequest)=>void;listing:DiffListing|null;file:DiffFile|null;preview:DiffPreview|null;onCompare:()=>void;onSelect:(f:DiffFile)=>void;disabled:boolean;comparison:ComparisonPlan|null;onComparisonTarget:(index:number)=>void;onManual:()=>void}){
+export function DiffView({request,onRequest,listing,file,preview,onCompare,onSelect,disabled,comparison,onComparisonTarget,onManual,fileView,onFileView}:{request:DiffRequest;onRequest:(r:DiffRequest)=>void;listing:DiffListing|null;file:DiffFile|null;preview:DiffPreview|null;onCompare:()=>void;onSelect:(f:DiffFile)=>void;disabled:boolean;comparison:ComparisonPlan|null;onComparisonTarget:(index:number)=>void;onManual:()=>void;fileView:FileViewMode;onFileView:(mode:FileViewMode)=>void}){
   const scrollRef=useRef<HTMLDivElement>(null);
   const [filter,setFilter]=useState("");
   const [scope,setScope]=useState<FileScope>("all");
@@ -28,7 +30,7 @@ export function DiffView({request,onRequest,listing,file,preview,onCompare,onSel
   const [side,setSide]=useState(true);
   const lines=useMemo(()=>parsePatch(preview?.kind==="patch"?preview.text:""),[preview]);
   const pairs=useMemo(()=>side?pairPatch(lines):[],[side,lines]);
-  const rows=listing?.files.filter(f=>fileMatches(f.path,f.originalPath,filter,scope,custom))??[];
+  const rows=useMemo(()=>listing?.files.filter(f=>fileMatches(f.path,f.originalPath,filter,scope,custom))??[],[listing,filter,scope,custom]);
   function jump(direction:number){
     const box=scrollRef.current;if(!box)return;
     const hunks=Array.from(box.querySelectorAll<HTMLElement>("[data-hunk]"));
@@ -37,6 +39,9 @@ export function DiffView({request,onRequest,listing,file,preview,onCompare,onSel
     if(target)box.scrollTo({top:box.scrollTop+target.getBoundingClientRect().top-top-30});
   }
   const change=(part:Partial<DiffRequest>)=>onRequest({...request,...part});
+  // Reuse the same patch elements when unrelated controls or app state change.
+  const patchTable=useMemo(()=>side?<table className="diff-table side"><thead><tr><th colSpan={2}>A · 原版本</th><th colSpan={2}>B · 新版本</th></tr></thead><tbody>{pairs.map((p,i)=>p.meta!==undefined?<tr key={i} className="diff-meta" data-hunk={p.meta.startsWith("@@ ")?true:undefined}><td colSpan={4}>{visual(p.meta)}</td></tr>:<tr key={i}><td className="line-no">{p.left?.old??""}</td><td className={"diff-code "+(p.left?.kind??"blank")}>{visual(p.left?.text??"")}</td><td className="line-no">{p.right?.next??""}</td><td className={"diff-code "+(p.right?.kind??"blank")}>{visual(p.right?.text??"")}</td></tr>)}</tbody></table>:
+        <table className="diff-table unified"><thead><tr><th>A</th><th>B</th><th>Git patch</th></tr></thead><tbody>{lines.map((l,i)=>l.kind==="meta"?<tr key={i} className="diff-meta" data-hunk={l.text.startsWith("@@ ")?true:undefined}><td colSpan={3}>{visual(l.text)}</td></tr>:<tr key={i}><td className="line-no">{l.old??""}</td><td className="line-no">{l.next??""}</td><td className={"diff-code "+l.kind}>{(l.kind==="delete"?"-":l.kind==="add"?"+":" ")+visual(l.text)}</td></tr>)}</tbody></table>,[side,pairs,lines]);
   return <div className="diff-view">
     {comparison&&<div className="comparison-navigation">
       <div className="comparison-base"><span className="hint">基准 A</span><strong title={comparison.base.revision}>{comparison.base.label}</strong></div>
@@ -54,8 +59,8 @@ export function DiffView({request,onRequest,listing,file,preview,onCompare,onSel
     {request.mode==="commit"&&!!listing?.parents.length&&<label className="diff-parent">父提交 <select disabled={disabled} value={request.parent} onChange={e=>change({parent:Number(e.target.value)})}>{listing.parents.map((p,i)=><option key={p} value={i}>Parent {i+1} · {p.slice(0,12)}</option>)}</select></label>}
     {listing&&<div className="diff-direction"><code title={listing.left}>{listing.left}</code><span>→</span><code title={listing.right}>{listing.right}</code></div>}
     <div className="diff-file-panel">
-      <div className="diff-list-heading"><strong>文件 {rows.length}/{listing?.files.length??0}</strong><FileFilter query={filter} scope={scope} custom={custom} count={rows.length} total={listing?.files.length??0} onChange={(q,s,c)=>{setFilter(q);setScope(s);setCustom(c);}}/></div>
-      <div className="diff-file-list">{rows.map(f=><button key={f.path+"\0"+f.originalPath+"\0"+f.status} className={"diff-file "+(file?.path===f.path&&file?.status===f.status?"selected":"")} disabled={disabled} onClick={()=>onSelect(f)}><span className={"file-code code-"+f.status[0]}>{f.status}</span><span className="diff-path" title={fileLabel(f)}>{fileLabel(f)}</span><small>{f.binary?"BIN":f.added!==null?<><span className="good">+{f.added}</span> <span className="danger">−{f.deleted}</span></>:"—"}</small></button>)}
+      <div className="diff-list-heading"><strong>文件 {rows.length}/{listing?.files.length??0}</strong><FileFilter query={filter} scope={scope} custom={custom} count={rows.length} total={listing?.files.length??0} onChange={(q,s,c)=>{setFilter(q);setScope(s);setCustom(c);}}/><FileViewToggle mode={fileView} onChange={onFileView}/></div>
+      <div className="diff-file-list">{<FileList entries={rows} mode={fileView} searching={!!filter.trim()||scope!=="all"} revealPath={file?.path} getKey={f=>f.path+"\0"+f.originalPath+"\0"+f.status} renderFile={(f,name)=><button className={"diff-file "+(file?.path===f.path&&file?.status===f.status?"selected":"")} disabled={disabled} onClick={()=>onSelect(f)}><span className={"file-code code-"+f.status[0]}>{f.status}</span><span className="diff-path" title={fileLabel(f)}>{fileView==="tree"?(f.originalPath?f.originalPath+" → "+name:name):fileLabel(f)}</span><small>{f.binary?"BIN":f.added!==null?<><span className="good">+{f.added}</span> <span className="danger">−{f.deleted}</span></>:"—"}</small></button>}/>}
       {!rows.length&&<div className="empty-row">{listing?(listing.files.length?"没有匹配的文件":listing.left===listing.right?"两个版本指向同一提交，没有文件差异。":"没有文件差异。"):"请选择版本并比较。"}</div>}</div>
     </div>
     <div className="diff-preview-heading"><strong title={file?fileLabel(file):""}>{file?fileLabel(file):"文件预览"}</strong><div>{preview?.kind==="patch"&&<><button title="上一处差异" onClick={()=>jump(-1)}>↑</button><button title="下一处差异" onClick={()=>jump(1)}>↓</button></>}<button className={!side?"active":""} onClick={()=>setSide(false)}>统一</button><button className={side?"active":""} onClick={()=>setSide(true)}>并排</button></div></div>
@@ -63,8 +68,7 @@ export function DiffView({request,onRequest,listing,file,preview,onCompare,onSel
     {!preview?<div className="empty-row">点击文件查看差异。</div>:preview.kind==="summary"?null:preview.kind==="untracked"?<div className="diff-scroll"><pre>{visual(preview.text)||"(empty file)"}</pre></div>:
       !lines.length?<div className="empty-row">无文本差异（可能只有空白变化）。</div>:
       <div className="diff-scroll" ref={scrollRef} tabIndex={0} aria-label="文件差异">
-        {side?<table className="diff-table side"><thead><tr><th colSpan={2}>A · 原版本</th><th colSpan={2}>B · 新版本</th></tr></thead><tbody>{pairs.map((p,i)=>p.meta!==undefined?<tr key={i} className="diff-meta" data-hunk={p.meta.startsWith("@@ ")?true:undefined}><td colSpan={4}>{visual(p.meta)}</td></tr>:<tr key={i}><td className="line-no">{p.left?.old??""}</td><td className={"diff-code "+(p.left?.kind??"blank")}>{visual(p.left?.text??"")}</td><td className="line-no">{p.right?.next??""}</td><td className={"diff-code "+(p.right?.kind??"blank")}>{visual(p.right?.text??"")}</td></tr>)}</tbody></table>:
-        <table className="diff-table unified"><thead><tr><th>A</th><th>B</th><th>Git patch</th></tr></thead><tbody>{lines.map((l,i)=>l.kind==="meta"?<tr key={i} className="diff-meta" data-hunk={l.text.startsWith("@@ ")?true:undefined}><td colSpan={3}>{visual(l.text)}</td></tr>:<tr key={i}><td className="line-no">{l.old??""}</td><td className="line-no">{l.next??""}</td><td className={"diff-code "+l.kind}>{(l.kind==="delete"?"-":l.kind==="add"?"+":" ")+visual(l.text)}</td></tr>)}</tbody></table>}
+        {patchTable}
       </div>}
   </div>;
 }

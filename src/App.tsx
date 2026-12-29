@@ -1,12 +1,14 @@
 import { ManifestView } from "./Manifest";
 import {FileFilter} from "./FileFilter";
+import {FileList,FileViewToggle,useFileViewMode} from "./FileList";
+import type {FileViewMode} from "./FileList";
 import {fileMatches} from "./experience";
 import type {FileScope} from "./experience";
 import type {VersionManifest} from "./types/git";
 import { DiffView, DiffDetails } from "./DiffView";
 import {defaultDiff,comparisonRequest} from "./types/git";
 import type {DiffRequest,DiffListing,DiffFile,DiffPreview,ComparisonPlan} from "./types/git";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { git } from "./api/git";
 import { SubmodulesView, SubmoduleDetails, actionName } from "./Submodules";
@@ -20,33 +22,38 @@ const short = (oid: string | null) => oid?.slice(0, 12) ?? "尚无提交";
 const statusLabel = (c: Change, index: boolean) => c.conflict ? "U" : c.untracked ? "?" : index ? c.index : c.worktree;
 const emptySettings: Settings = { repos: [], selected: null };
 
-function FileGroup({ title, rows, index, selected, setSelected, disabled, action, onDiff }: {
-  title: string; rows: Change[]; index: boolean; selected: string[]; setSelected: (v: string[]) => void; disabled: boolean; action?: (paths: string[]) => void; onDiff?: (c:Change)=>void;
+function FileGroup({ title, rows, index, selected, setSelected, disabled, action, onDiff, mode, searching }: {
+  title: string; rows: Change[]; index: boolean; selected: string[]; setSelected: (v: string[]) => void; disabled: boolean; action?: (paths: string[]) => void; onDiff?: (c:Change)=>void; mode:FileViewMode; searching:boolean;
 }) {
-  const all = rows.length > 0 && rows.every(c => selected.includes(c.path));
-  const toggle = (path: string) => setSelected(selected.includes(path) ? selected.filter(p => p !== path) : [...selected, path]);
-  const selection = rows.filter(c => selected.includes(c.path)).map(c => c.path);
+  const selectedSet=useMemo(()=>new Set(selected),[selected]);
+  const all = rows.length > 0 && rows.every(c => selectedSet.has(c.path));
+  const togglePaths=(paths:string[],checked:boolean)=>{const next=new Set(selected);paths.forEach(p=>checked?next.add(p):next.delete(p));setSelected([...next]);};
+  const toggle = (path: string) => togglePaths([path],!selectedSet.has(path));
+  const selection = rows.filter(c => selectedSet.has(c.path)).map(c => c.path);
   return <section className="file-group">
     <div className="group-heading">
-      {action && <input aria-label={title + " 全选"} type="checkbox" checked={all} disabled={disabled || !rows.length} onChange={() => setSelected(all ? [] : rows.map(c => c.path))}/>}
+      {action && <input aria-label={title + " 全选"} type="checkbox" checked={all} disabled={disabled || !rows.length} onChange={() => togglePaths(rows.map(c=>c.path),!all)}/>}
       <h3>{title} <span className="count">{rows.length}</span></h3>
       {action && <button className="small" disabled={disabled || !selection.length} onClick={() => action(selection)}>{index ? "取消暂存" : "暂存"}{selection.length > 0 && " (" + selection.length + ")"}</button>}
     </div>
-    {rows.length === 0 ? <div className="empty-row">无文件</div> : rows.map(c => <div className="file-row" key={c.path}>
-      {action && <input type="checkbox" aria-label={c.path} checked={selected.includes(c.path)} onChange={() => toggle(c.path)} disabled={disabled}/>}
+    {rows.length === 0 ? <div className="empty-row">无文件</div> : <FileList entries={rows} mode={mode} searching={searching} selected={action?selectedSet:undefined} onToggleFolder={action?togglePaths:undefined} disabled={disabled} renderFile={(c,name)=><div className="file-row">
+      {action && <input type="checkbox" aria-label={c.path} checked={selectedSet.has(c.path)} onChange={() => toggle(c.path)} disabled={disabled}/>}
       <span className={"file-code code-" + statusLabel(c,index)}>{statusLabel(c,index)}</span>
-      <span className="file-path" title={c.originalPath ? c.originalPath + " → " + c.path : c.path}>{c.originalPath && <span className="old-path">{c.originalPath} → </span>}{c.path}{c.submodule && <span className="muted"> [submodule]</span>}</span>
+      <span className="file-path" title={c.originalPath ? c.originalPath + " → " + c.path : c.path}>{c.originalPath && <span className="old-path">{c.originalPath} → </span>}{name}{c.submodule && <span className="muted"> [submodule]</span>}</span>
       {onDiff && <button className="small" disabled={disabled} onClick={()=>onDiff(c)}>Diff</button>}
       {action && <button className="row-action" title={index ? "取消暂存此文件" : "暂存此文件"} disabled={disabled} onClick={() => action([c.path])}>{index ? "−" : "+"}</button>}
-    </div>)}
+    </div>}/>}
   </section>;
 }
 
 export function App() {
+  const [fileView,setFileView]=useFileViewMode();
+  const loadedPages=useRef(new Set<string>());
   const [settings, setSettings] = useState<Settings>(emptySettings);
   const [status, setStatus] = useState<Status | null>(null);
   const [remote, setRemote] = useState("");
   const [busy, setBusy] = useState("");
+  const [lastRefresh,setLastRefresh]=useState<string|null>(null);
   const busyRef = useRef(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error" | "info"; text: string }>({kind:"info",text:"选择本地 Git 仓库开始。"});
   const [logs, setLogs] = useState<LogEntry[]>([]);
@@ -82,18 +89,19 @@ export function App() {
   const repo = settings.repos.find(r => r.id === settings.selected);
   const id = repo?.id;
   const locked = !!busy || !!pending;
-  const stagedRows = status?.changes.filter(staged) ?? [];
-  const workRows = status?.changes.filter(c => unstaged(c) && !c.untracked) ?? [];
-  const newRows = status?.changes.filter(c => c.untracked) ?? [];
-  const conflictRows = status?.changes.filter(c => c.conflict) ?? [];
-
-  const matches=(c:Change)=>fileMatches(c.path,c.originalPath,fileQuery,fileScope,customSuffix);
-  const visibleStaged=stagedRows.filter(matches),visibleWork=workRows.filter(matches),visibleNew=newRows.filter(matches),visibleConflicts=conflictRows.filter(matches);
+  const {stagedRows,workRows,newRows,conflictRows}=useMemo(()=>({
+    stagedRows:status?.changes.filter(staged)??[],workRows:status?.changes.filter(c=>unstaged(c)&&!c.untracked)??[],newRows:status?.changes.filter(c=>c.untracked)??[],conflictRows:status?.changes.filter(c=>c.conflict)??[]
+  }),[status?.changes]);
+  const {visibleStaged,visibleWork,visibleNew,visibleConflicts}=useMemo(()=>{
+    const matches=(c:Change)=>fileMatches(c.path,c.originalPath,fileQuery,fileScope,customSuffix);
+    return {visibleStaged:stagedRows.filter(matches),visibleWork:workRows.filter(matches),visibleNew:newRows.filter(matches),visibleConflicts:conflictRows.filter(matches)};
+  },[stagedRows,workRows,newRows,conflictRows,fileQuery,fileScope,customSuffix]);
+  const searching=!!fileQuery.trim()||fileScope!=="all";
   const hiddenStaged=stagedRows.length-visibleStaged.length;
   function filterFiles(q:string,scope:FileScope,custom:string){setFileQuery(q);setFileScope(scope);setCustomSuffix(custom);clearSelection();}
   async function loadManifest(target:string){
-    setManifest(null);const m=report(await git.manifest(target),target);
-    if(!m)throw new Error("未返回版本清单");setManifest(m);
+    loadedPages.current.delete("manifest");setManifest(null);const m=report(await git.manifest(target),target);
+    if(!m)throw new Error("未返回版本清单");setManifest(m);loadedPages.current.add("manifest");
   }
   function report<T>(reply: Reply<T>, target: string) {
     const time = new Date().toLocaleTimeString();
@@ -103,7 +111,7 @@ export function App() {
   }
   function clearSelection() { setSelectedStaged([]); setSelectedWork([]); setSelectedUntracked([]); }
   function clearVersions() {setBranchListing(null);setBranchPreview(null);setCommits([]);setNextOffset(null);setCommitPreview(null);setSubTree(null);setSelectedSub(null);setSubPlan(null);setSubReport(null);}
-  function clearDiff(){setDiffListing(null);setDiffFile(null);setDiffPreview(null);}
+  function clearDiff(){loadedPages.current.delete("diff");setDiffListing(null);setDiffFile(null);setDiffPreview(null);}
   function changeDiff(request:DiffRequest){
     setDiffRequest(request);clearDiff();
     if(id&&!locked&&request.mode==="commit"&&diffRequest.mode==="commit"&&request.right===diffRequest.right&&request.parent!==diffRequest.parent){
@@ -114,7 +122,7 @@ export function App() {
     clearDiff();
     const data=report(await git.diffList(target,request),target);
     if(!data)throw new Error("未返回差异列表");
-    setDiffListing(data);
+    setDiffListing(data);loadedPages.current.add("diff");
     if(path){const f=data.files.find(x=>x.path===path);if(f){setDiffFile(f);setDiffPreview(report(await git.diffPreview(target,request,data.left,data.right,f),target));}}
   }
   function openDiff(request:DiffRequest,path?:string){
@@ -144,34 +152,34 @@ export function App() {
   async function loadBranches(target:string) {
     const data=report(await git.versions(target),target);
     if(!data)throw new Error("未返回分支列表");
-    setBranchListing(data);
+    setBranchListing(data);loadedPages.current.add("branches");
     setBranchSelection(old=>old.filter(ref=>data.branches.some(b=>b.reference===ref)));
   }
   async function loadHistory(target:string, offset=0) {
     const data=report(await git.history(target,offset),target);
     if(!data)throw new Error("未返回提交历史");
     setCommits(old=>offset ? [...old,...data.commits.filter(c=>!old.some(o=>o.oid===c.oid))] : data.commits);
-    setNextOffset(data.nextOffset);
+    setNextOffset(data.nextOffset);loadedPages.current.add("history");
   }
   async function loadSubmodules(target:string) {
     const data=report(await git.submodules(target),target);
     if(!data)throw new Error("未返回 Submodule 状态树");
-    setSubTree(data);
+    setSubTree(data);loadedPages.current.add("submodules");
   }
-  async function refresh(target: string, skipDiff=false) {
-    clearVersions();clearDiff();setManifest(null);
+  async function refresh(target: string, page:typeof tab=tab) {
+    loadedPages.current.clear();clearVersions();clearDiff();setManifest(null);
     try {
       const data = report(await git.status(target), target);
       if (!data) throw new Error("Git 未返回状态");
-      setStatus(data);
+      setStatus(data);setLastRefresh(new Date().toLocaleTimeString());
       setRemote(old => data.upstreamRemote && data.remotes.includes(data.upstreamRemote) ? data.upstreamRemote : data.remotes.includes(old) ? old : data.remotes[0] ?? "");
       clearSelection();
-    } catch(e) { setStatus(null); setRemote(""); clearSelection(); if(tab==="submodules")await loadSubmodules(target); throw e; }
-    if(tab==="branches")await loadBranches(target);
-    if(tab==="history")await loadHistory(target);
-    if(tab==="submodules")await loadSubmodules(target);
-    if(tab==="manifest")await loadManifest(target);
-    if(tab==="diff"&&!skipDiff&&(!["compare","commit"].includes(diffRequest.mode)||diffRequest.right.trim()))await loadDiff(target,diffRequest);
+    } catch(e) { setStatus(null);setLastRefresh(null); setRemote(""); clearSelection(); if(page==="submodules")await loadSubmodules(target); throw e; }
+    if(page==="branches")await loadBranches(target);
+    if(page==="history")await loadHistory(target);
+    if(page==="submodules")await loadSubmodules(target);
+    if(page==="manifest")await loadManifest(target);
+    if(page==="diff"&&(!["compare","commit"].includes(diffRequest.mode)||diffRequest.right.trim())&&(diffRequest.mode!=="compare"||diffRequest.left.trim()))await loadDiff(target,diffRequest,diffFile?.path);
   }
   async function run(label: string, fn: () => Promise<void>) {
     if (busyRef.current) return;
@@ -180,12 +188,12 @@ export function App() {
     catch(e) { setNotice({kind:"error",text:e instanceof Error ? e.message : String(e)}); setLogsOpen(true); }
     finally { busyRef.current=false; setBusy(""); }
   }
-  async function applySettings(data: Settings | null) {
+  async function applySettings(data: Settings | null, page:typeof tab=tab==="diff"?"changes":tab) {
     if (!data) throw new Error("未返回仓库列表");
-    setSettings(data); setStatus(null); setMessage(""); setRemote(""); clearSelection(); clearVersions();
+    setSettings(data); setStatus(null);setLastRefresh(null); setMessage(""); setRemote(""); clearSelection(); clearVersions();
     setBranchSelection([]);setComparison(null);
-    if(tab==="diff"){setTab("changes");setDiffRequest(defaultDiff());clearDiff();}
-    if (data.selected) await refresh(data.selected, tab==="diff");
+    loadedPages.current.clear();setTab(page);setDiffRequest(defaultDiff());clearDiff();setManifest(null);
+    if (data.selected) await refresh(data.selected,page);
   }
   useEffect(() => { void run("读取配置", async () => { await applySettings(await git.list()); }); }, []);
   async function addRepo() {
@@ -237,29 +245,29 @@ export function App() {
   }
   function chooseTab(next:typeof tab) {
     if(!id || locked || next===tab)return;
-    setTab(next);clearVersions();
+    setTab(next);if(loadedPages.current.has(next))return;
     if(next==="branches")void run("读取分支",()=>loadBranches(id));
     if(next==="history")void run("读取历史",()=>loadHistory(id));
     if(next==="manifest")void run("扫描版本清单",()=>loadManifest(id));
     if(next==="submodules")void run("读取 Submodule",()=>loadSubmodules(id));
-    if(next==="diff"){setComparison(null);const req=defaultDiff();setDiffRequest(req);void run("读取差异",()=>loadDiff(id,req));}
+    if(next==="diff"&&(!["compare","commit"].includes(diffRequest.mode)||diffRequest.right.trim())&&(diffRequest.mode!=="compare"||diffRequest.left.trim()))void run("读取差异",()=>loadDiff(id,diffRequest));
   }
   function findCommit(input:string) {
     if(!id)return;
     void run("定位提交",async()=>{
       const c=report(await git.findCommit(id,input),id);
       if(!c)throw new Error("未返回提交");
-      setCommitPreview(c);setBranchPreview(null);setNotice({kind:"success",text:"已定位 "+short(c.oid)+"（HEAD 不变）"});
+      setCommitPreview(c);setNotice({kind:"success",text:"已定位 "+short(c.oid)+"（HEAD 不变）"});
     });
   }
   function locateHead() {
     if(!id||!status?.oid)return;
     const oid=status.oid;
-    setTab("history");clearVersions();
+    setTab("history");
     void run("定位 HEAD",async()=>{
       const c=report(await git.findCommit(id,oid),id);
       setCommitPreview(c);
-      await loadHistory(id);
+      if(!loadedPages.current.has("history"))await loadHistory(id);
     });
   }
   function requestSwitch(mode:SwitchMode,oid:string,reference:string|null,name:string|null) {
@@ -309,7 +317,7 @@ export function App() {
     setPending({title:comparison?"打开子模块并比较":"打开子模块仓库",label:"打开",details:repo!.path+"\n"+key+"\n\n将这个已初始化的子模块加入仓库列表并切换操作目标；不改变 Git HEAD。"+(comparison?"\n父 Index 目标 → 实际 HEAD\n"+comparison.left+" → "+comparison.right:""),action:async()=>{
       const data=report(await git.openSubmoduleRepo(id,key),id);
       if(!data?.selected)throw new Error("未返回子模块仓库");
-      await applySettings(data);
+      await applySettings(data,"changes");
       if(comparison){
         setTab("diff");setDiffRequest(comparison);await loadDiff(data.selected,comparison);
       }else setTab("changes");
@@ -345,7 +353,7 @@ export function App() {
         <button disabled={locked || !id || !remote || !status} onClick={()=>void run("Fetch",()=>mutate("Fetch",()=>git.fetch(id!,remote)))}>Fetch</button>
         <button title="工作区必须干净且已配置上游" disabled={locked || !pullEnabled} onClick={pull}>Pull</button>
         <button disabled={locked || !status?.branch || !status?.oid || !remote} onClick={push}>Push</button>
-        <button disabled={locked || !id} onClick={()=>void run("刷新",async()=>{await refresh(id!);setNotice({kind:"success",text:"状态已刷新"});})}>刷新</button>
+        <button title="刷新当前仓库 (F5)。外部修改后请刷新；切换窗口不会主动读取。" disabled={locked || !id} onClick={()=>void run("刷新",async()=>{await refresh(id!);setNotice({kind:"success",text:"状态已刷新"});})}>刷新</button>
       </div>
     </header>
     <div className={"workspace layout-"+layout}>
@@ -354,12 +362,12 @@ export function App() {
         <input className="repo-filter" type="search" placeholder="搜索仓库…" value={repoQuery} onChange={e=>setRepoQuery(e.target.value)} aria-label="搜索仓库"/>
         <div className="repo-list">
           {settings.repos.filter(r=>(r.name+" "+r.path).toLowerCase().includes(repoQuery.toLowerCase())).map(r=><div className={"repo-item "+(r.id===id?"active":"")} key={r.id}>
-            <button disabled={locked} className="repo-select" onClick={()=>void run("切换仓库",async()=>{await applySettings(report(await git.select(r.id),r.path));setNotice({kind:"success",text:"已切换仓库"});})}><span className="repo-icon">◇</span><span><strong>{r.name}</strong><small title={r.path}>{r.path}</small></span></button>
+            <button disabled={locked} className="repo-select" aria-current={r.id===id?true:undefined} onClick={()=>{if(r.id===id)return;void run("切换仓库",async()=>{await applySettings(report(await git.select(r.id),r.path));setNotice({kind:"success",text:"已切换仓库"});});}}><span className="repo-icon">◇</span><span><strong>{r.name}</strong><small title={r.path}>{r.path}</small></span></button>
             <button title="仅从列表移除，不删除磁盘文件" className="remove" disabled={locked} onClick={()=>setPending({title:"从列表移除仓库",label:"移除",details:r.path+"\n不会删除磁盘文件。",action:async()=>{await applySettings(report(await git.remove(r.id),r.path));}})}>×</button>
           </div>)}
           {!settings.repos.length && <div className="sidebar-empty">尚未添加仓库</div>}
         </div>
-        <div className="sidebar-bottom">GitNest v0.2.0 · M5</div>
+        <div className="sidebar-bottom">GitNest v0.2.1 · M5</div>
       </aside>
       <main className="main">
         <div className="main-heading"><div><h1>{tab==="changes"?"Changes":tab==="branches"?"Branches":tab==="history"?"History":tab==="diff"?"Diff":tab==="manifest"?"Versions":"Submodules"}</h1><span className="muted">{repo?.name ?? "Local repositories"}</span></div>
@@ -370,23 +378,23 @@ export function App() {
           tab==="manifest"?<ManifestView key={id} manifest={manifest} disabled={locked} onGenerate={()=>void run("扫描版本清单",()=>loadManifest(id!))} onSave={(format,content)=>void run("导出版本清单",async()=>{const path=await git.saveManifest(format,content);if(path)setNotice({kind:"success",text:"已保存 "+path});})} onCopy={s=>void copySubText(s)}/>: 
           tab==="submodules"?<SubmodulesView key={id} tree={subTree} selected={selectedSub} onSelect={setSelectedSub} onPlan={previewSubmodules} plan={subPlan} report={subReport} disabled={locked}/>: 
           !status ? <div className="welcome"><h2>{busy?"正在读取仓库…":"无法读取仓库状态"}</h2><p>{busy?"请稍候。":"查看下方错误信息，或刷新重试。"}</p></div> :
-          tab==="diff"?<DiffView key={id} request={diffRequest} onRequest={changeDiff} listing={diffListing} file={diffFile} preview={diffPreview} onCompare={()=>void run("读取差异",()=>loadDiff(id!,diffRequest))} onSelect={selectDiff} disabled={locked} comparison={comparison} onComparisonTarget={selectComparison} onManual={()=>setComparison(null)}/>:
-          tab==="branches"?<BranchesView key={id+":"+(status.branch??"detached")+":"+(status.oid??"unborn")} listing={branchListing} status={status} selected={branchPreview} onSelect={b=>{setBranchPreview(b);setCommitPreview(null);}} disabled={locked} selection={branchSelection} onSelection={setBranchSelection} onCompare={openComparison}/>:
-          tab==="history"?<HistoryView key={id} commits={commits} nextOffset={nextOffset} selected={commitPreview} onSelect={c=>{setCommitPreview(c);setBranchPreview(null);}} onFind={findCommit} onMore={()=>{if(id&&nextOffset!==null)void run("加载历史",()=>loadHistory(id,nextOffset));}} disabled={locked}/>:
-          <div className="changes">
+          tab==="diff"?<DiffView key={id} request={diffRequest} onRequest={changeDiff} listing={diffListing} file={diffFile} preview={diffPreview} onCompare={()=>void run("读取差异",()=>loadDiff(id!,diffRequest))} onSelect={selectDiff} disabled={locked} comparison={comparison} onComparisonTarget={selectComparison} onManual={()=>setComparison(null)} fileView={fileView} onFileView={setFileView}/>:
+          tab==="branches"?<BranchesView key={id+":"+(status.branch??"detached")+":"+(status.oid??"unborn")} listing={branchListing} status={status} selected={branchPreview} onSelect={b=>{setBranchPreview(b);}} disabled={locked} selection={branchSelection} onSelection={setBranchSelection} onCompare={openComparison}/>:
+          tab==="history"?<HistoryView key={id} commits={commits} nextOffset={nextOffset} selected={commitPreview} onSelect={c=>{setCommitPreview(c);}} onFind={findCommit} onMore={()=>{if(id&&nextOffset!==null)void run("加载历史",()=>loadHistory(id,nextOffset));}} disabled={locked}/>:
+          <div className="changes" key={id}><div className="changes-file-controls"><FileViewToggle mode={fileView} onChange={setFileView}/></div>
             <FileFilter query={fileQuery} scope={fileScope} custom={customSuffix} onChange={filterFiles} count={visibleStaged.length+visibleWork.length+visibleNew.length+visibleConflicts.length} total={stagedRows.length+workRows.length+newRows.length+conflictRows.length}/>
             {hiddenStaged>0&&<p className="warning">筛选隐藏了 {hiddenStaged} 个已暂存文件；Commit 仍提交全部 {stagedRows.length} 个文件。</p>}
             <div className="summary"><div><strong>{stagedRows.length}</strong><span>已暂存</span></div><div><strong>{workRows.length}</strong><span>未暂存</span></div><div><strong>{newRows.length}</strong><span>未跟踪</span></div><div><strong className={conflictRows.length?"danger":""}>{conflictRows.length}</strong><span>冲突</span></div></div>
-            <FileGroup title="已暂存" rows={visibleStaged} index selected={selectedStaged} setSelected={setSelectedStaged} disabled={locked} action={p=>stage(p,true)} onDiff={c=>openDiff({...defaultDiff(),mode:"staged"},c.path)}/>
-            <FileGroup title="未暂存" rows={visibleWork} index={false} selected={selectedWork} setSelected={setSelectedWork} disabled={locked} action={p=>stage(p,false)} onDiff={c=>openDiff(defaultDiff(),c.path)}/>
-            <FileGroup title="未跟踪" rows={visibleNew} index={false} selected={selectedUntracked} setSelected={setSelectedUntracked} disabled={locked} action={p=>stage(p,false)} onDiff={c=>openDiff(defaultDiff(),c.path)}/>
-            {!!conflictRows.length && <FileGroup title="冲突 · 请在终端解决" rows={visibleConflicts} index={false} selected={[]} setSelected={()=>{}} disabled/>}
+            <FileGroup mode={fileView} searching={searching} title="已暂存" rows={visibleStaged} index selected={selectedStaged} setSelected={setSelectedStaged} disabled={locked} action={p=>stage(p,true)} onDiff={c=>openDiff({...defaultDiff(),mode:"staged"},c.path)}/>
+            <FileGroup mode={fileView} searching={searching} title="未暂存" rows={visibleWork} index={false} selected={selectedWork} setSelected={setSelectedWork} disabled={locked} action={p=>stage(p,false)} onDiff={c=>openDiff(defaultDiff(),c.path)}/>
+            <FileGroup mode={fileView} searching={searching} title="未跟踪" rows={visibleNew} index={false} selected={selectedUntracked} setSelected={setSelectedUntracked} disabled={locked} action={p=>stage(p,false)} onDiff={c=>openDiff(defaultDiff(),c.path)}/>
+            {!!conflictRows.length && <FileGroup mode={fileView} searching={searching} title="冲突 · 请在终端解决" rows={visibleConflicts} index={false} selected={[]} setSelected={()=>{}} disabled/>}
           </div>}
       </main>
       <aside className="details">
         <h2>当前操作目标</h2>
         <dl><dt>仓库</dt><dd title={repo?.path}>{repo?.name ?? "—"}</dd><dt>分支</dt><dd>{status ? status.branch ?? "Detached HEAD":"—"}</dd><dt>HEAD</dt><dd className="mono oid">{status?.oid ?? "—"}</dd><dt>上游</dt><dd>{status?.upstream ?? (status?.upstreamRemote && status?.upstreamRef ? status.upstreamRemote+"/"+status.upstreamRef : "未配置")}</dd></dl>
-        {tab==="manifest"&&repo?<div className="version-details"><h2>版本清单</h2><p className="hint">记录当前仓库及递归子模块实际版本，不会自动 stage、提交或上传。未知子树和本地修改会在清单中标记。</p><p className="hint">快捷键：Ctrl+P 搜索 · Alt+1～6 切换页面 · F5 刷新 · Ctrl+Enter 提交确认。</p></div>:tab==="diff"&&repo?<DiffDetails listing={diffListing} file={diffFile} preview={diffPreview} disabled={locked} copy={s=>void copySubText(s)}/>:tab==="submodules"&&repo?<SubmoduleDetails key={selectedSub??"none"} node={flattenSubmodules(subTree?.nodes??[]).find(n=>n.key===selectedSub)??null} disabled={locked} onPlan={previewSubmodules} copy={s=>void copySubText(s)} openRepo={openSubmoduleRepo} upgrade={upgradeSubmodule} compare={(key,left,right)=>openSubmoduleRepo(key,{...defaultDiff(),mode:"compare",left,right})}/>:tab!=="changes"&&status?<VersionDetails key={(branchPreview?.reference??commitPreview?.oid??"none")+":"+tab} branch={branchPreview} commit={commitPreview} status={status} locked={locked} switchTo={requestSwitch} copy={oid=>void copyOid(oid)} onHead={locateHead} onDiff={oid=>openDiff({...defaultDiff(),mode:"commit",right:oid})} onCompareHead={oid=>openDiff({...defaultDiff(),mode:"compare",left:oid,right:status.oid??""})}/>:<div className="commit-panel"><h2>提交</h2><label>提交说明<textarea value={message} onChange={e=>setMessage(e.target.value)} placeholder="描述本次改动…" disabled={locked || !status} rows={5}/></label>
+        {tab==="manifest"&&repo?<div className="version-details"><h2>版本清单</h2><p className="hint">记录当前仓库及递归子模块实际版本，不会自动 stage、提交或上传。未知子树和本地修改会在清单中标记。</p><p className="hint">快捷键：Ctrl+P 搜索 · Alt+1～6 切换页面 · F5 刷新 · Ctrl+Enter 提交确认。</p></div>:tab==="diff"&&repo?<DiffDetails listing={diffListing} file={diffFile} preview={diffPreview} disabled={locked} copy={s=>void copySubText(s)}/>:tab==="submodules"&&repo?<SubmoduleDetails key={selectedSub??"none"} node={flattenSubmodules(subTree?.nodes??[]).find(n=>n.key===selectedSub)??null} disabled={locked} onPlan={previewSubmodules} copy={s=>void copySubText(s)} openRepo={openSubmoduleRepo} upgrade={upgradeSubmodule} compare={(key,left,right)=>openSubmoduleRepo(key,{...defaultDiff(),mode:"compare",left,right})}/>:tab!=="changes"&&status?<VersionDetails key={((tab==="branches"?branchPreview?.reference:commitPreview?.oid)??"none")+":"+tab} branch={tab==="branches"?branchPreview:null} commit={tab==="history"?commitPreview:null} status={status} locked={locked} switchTo={requestSwitch} copy={oid=>void copyOid(oid)} onHead={locateHead} onDiff={oid=>openDiff({...defaultDiff(),mode:"commit",right:oid})} onCompareHead={oid=>openDiff({...defaultDiff(),mode:"compare",left:oid,right:status.oid??""})}/>:<div className="commit-panel"><h2>提交</h2><label>提交说明<textarea value={message} onChange={e=>setMessage(e.target.value)} placeholder="描述本次改动…" disabled={locked || !status} rows={5}/></label>
           <div className="commit-count">将提交全部 {stagedRows.length} 个已暂存文件{hiddenStaged>0?"（含 "+hiddenStaged+" 个隐藏文件）":""}</div>
           <button className="primary full" disabled={locked || !status?.branch || !message.trim() || !stagedRows.length || !!conflictRows.length} onClick={commit}>Commit</button>
           {status && !status.branch && <p className="warning">Detached HEAD：请在 Branches / History 创建或切换本地分支。</p>}
@@ -394,7 +402,7 @@ export function App() {
         </div>}
       </aside>
     </div>
-    <footer className={"statusbar "+notice.kind}><span className="status-dot"/><span className="notice" title={notice.text}>{busy ? busy+" · 执行中…" : notice.text}</span><button onClick={()=>setLogsOpen(!logsOpen)}>{logsOpen?"收起":"展开"}日志 ({logs.length})</button></footer>
+    <footer className={"statusbar "+notice.kind}><span className="status-dot"/><span className="notice" title={notice.text}>{busy ? busy+" · 执行中…" : notice.text}</span>{lastRefresh&&<span className="last-refresh" title="上次读取仓库状态时间；切换页签使用缓存，外部修改请按 F5。">状态 {lastRefresh}</span>}<button onClick={()=>setLogsOpen(!logsOpen)}>{logsOpen?"收起":"展开"}日志 ({logs.length})</button></footer>
     {logsOpen && <div className="log-panel"><div className="log-header"><strong>Git 操作日志</strong><button disabled={!!busy} onClick={()=>setLogs([])}>清空</button></div>{!logs.length && <p className="muted">没有命令日志</p>}{logs.map((l,i)=><div className="log-entry" key={i}><div><span className={l.exitCode===0?"good":"danger"}>{l.exitCode===0?"OK":"EXIT "+(l.exitCode??"—")}</span> <span>{l.time} · {l.durationMs}ms</span> <code>{l.command}</code></div><small>{l.repo}</small>{l.output && <pre>{l.output}</pre>}</div>)}</div>}
     {pending && <div className="modal-backdrop" role="presentation"><section className="modal" role="dialog" aria-modal="true" aria-label={pending.title}><h2>{pending.title}</h2><pre>{pending.details}</pre><div className="modal-actions"><button onClick={()=>setPending(null)}>取消</button><button className="primary" onClick={confirm}>{pending.label}</button></div></section></div>}
   </div>;
