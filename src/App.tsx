@@ -4,8 +4,8 @@ import {fileMatches} from "./experience";
 import type {FileScope} from "./experience";
 import type {VersionManifest} from "./types/git";
 import { DiffView, DiffDetails } from "./DiffView";
-import {defaultDiff} from "./types/git";
-import type {DiffRequest,DiffListing,DiffFile,DiffPreview} from "./types/git";
+import {defaultDiff,comparisonRequest} from "./types/git";
+import type {DiffRequest,DiffListing,DiffFile,DiffPreview,ComparisonPlan} from "./types/git";
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { git } from "./api/git";
@@ -58,6 +58,8 @@ export function App() {
   const [tab, setTab] = useState<"changes"|"branches"|"history"|"submodules"|"diff"|"manifest">("changes");
   const [branchListing,setBranchListing]=useState<BranchListing|null>(null);
   const [branchPreview,setBranchPreview]=useState<BranchInfo|null>(null);
+  const [branchSelection,setBranchSelection]=useState<string[]>([]);
+  const [comparison,setComparison]=useState<ComparisonPlan|null>(null);
   const [commits,setCommits]=useState<CommitInfo[]>([]);
   const [nextOffset,setNextOffset]=useState<number|null>(null);
   const [commitPreview,setCommitPreview]=useState<CommitInfo|null>(null);
@@ -117,8 +119,21 @@ export function App() {
   }
   function openDiff(request:DiffRequest,path?:string){
     if(!id||locked)return;
+    setComparison(null);
     setTab("diff");setDiffRequest(request);clearDiff();
     void run("读取差异",()=>loadDiff(id,request,path));
+  }
+  function openComparison(plan:ComparisonPlan){
+    if(!id||locked||!plan.targets.length)return;
+    const request=comparisonRequest(plan,0);
+    setComparison(plan);setTab("diff");setDiffRequest(request);clearDiff();
+    void run("读取差异",()=>loadDiff(id,request));
+  }
+  function selectComparison(index:number){
+    if(!id||locked||!comparison?.targets[index])return;
+    const request=comparisonRequest(comparison,index,diffRequest.ignoreWhitespace);
+    setDiffRequest(request);clearDiff();
+    void run("读取差异",()=>loadDiff(id,request));
   }
   function selectDiff(file:DiffFile){
     if(!id||!diffListing||!diffListing.left||!diffListing.right)return;
@@ -130,6 +145,7 @@ export function App() {
     const data=report(await git.versions(target),target);
     if(!data)throw new Error("未返回分支列表");
     setBranchListing(data);
+    setBranchSelection(old=>old.filter(ref=>data.branches.some(b=>b.reference===ref)));
   }
   async function loadHistory(target:string, offset=0) {
     const data=report(await git.history(target,offset),target);
@@ -167,6 +183,7 @@ export function App() {
   async function applySettings(data: Settings | null) {
     if (!data) throw new Error("未返回仓库列表");
     setSettings(data); setStatus(null); setMessage(""); setRemote(""); clearSelection(); clearVersions();
+    setBranchSelection([]);setComparison(null);
     if(tab==="diff"){setTab("changes");setDiffRequest(defaultDiff());clearDiff();}
     if (data.selected) await refresh(data.selected, tab==="diff");
   }
@@ -225,7 +242,7 @@ export function App() {
     if(next==="history")void run("读取历史",()=>loadHistory(id));
     if(next==="manifest")void run("扫描版本清单",()=>loadManifest(id));
     if(next==="submodules")void run("读取 Submodule",()=>loadSubmodules(id));
-    if(next==="diff"){const req=defaultDiff();setDiffRequest(req);void run("读取差异",()=>loadDiff(id,req));}
+    if(next==="diff"){setComparison(null);const req=defaultDiff();setDiffRequest(req);void run("读取差异",()=>loadDiff(id,req));}
   }
   function findCommit(input:string) {
     if(!id)return;
@@ -342,7 +359,7 @@ export function App() {
           </div>)}
           {!settings.repos.length && <div className="sidebar-empty">尚未添加仓库</div>}
         </div>
-        <div className="sidebar-bottom">GitNest v0.1.0 · M5</div>
+        <div className="sidebar-bottom">GitNest v0.2.0 · M5</div>
       </aside>
       <main className="main">
         <div className="main-heading"><div><h1>{tab==="changes"?"Changes":tab==="branches"?"Branches":tab==="history"?"History":tab==="diff"?"Diff":tab==="manifest"?"Versions":"Submodules"}</h1><span className="muted">{repo?.name ?? "Local repositories"}</span></div>
@@ -353,8 +370,8 @@ export function App() {
           tab==="manifest"?<ManifestView key={id} manifest={manifest} disabled={locked} onGenerate={()=>void run("扫描版本清单",()=>loadManifest(id!))} onSave={(format,content)=>void run("导出版本清单",async()=>{const path=await git.saveManifest(format,content);if(path)setNotice({kind:"success",text:"已保存 "+path});})} onCopy={s=>void copySubText(s)}/>: 
           tab==="submodules"?<SubmodulesView key={id} tree={subTree} selected={selectedSub} onSelect={setSelectedSub} onPlan={previewSubmodules} plan={subPlan} report={subReport} disabled={locked}/>: 
           !status ? <div className="welcome"><h2>{busy?"正在读取仓库…":"无法读取仓库状态"}</h2><p>{busy?"请稍候。":"查看下方错误信息，或刷新重试。"}</p></div> :
-          tab==="diff"?<DiffView key={id} request={diffRequest} onRequest={changeDiff} listing={diffListing} file={diffFile} preview={diffPreview} onCompare={()=>void run("读取差异",()=>loadDiff(id!,diffRequest))} onSelect={selectDiff} disabled={locked}/>: 
-          tab==="branches"?<BranchesView key={id+":"+(status.branch??"detached")+":"+(status.oid??"unborn")} listing={branchListing} status={status} selected={branchPreview} onSelect={b=>{setBranchPreview(b);setCommitPreview(null);}} disabled={locked}/>:
+          tab==="diff"?<DiffView key={id} request={diffRequest} onRequest={changeDiff} listing={diffListing} file={diffFile} preview={diffPreview} onCompare={()=>void run("读取差异",()=>loadDiff(id!,diffRequest))} onSelect={selectDiff} disabled={locked} comparison={comparison} onComparisonTarget={selectComparison} onManual={()=>setComparison(null)}/>:
+          tab==="branches"?<BranchesView key={id+":"+(status.branch??"detached")+":"+(status.oid??"unborn")} listing={branchListing} status={status} selected={branchPreview} onSelect={b=>{setBranchPreview(b);setCommitPreview(null);}} disabled={locked} selection={branchSelection} onSelection={setBranchSelection} onCompare={openComparison}/>:
           tab==="history"?<HistoryView key={id} commits={commits} nextOffset={nextOffset} selected={commitPreview} onSelect={c=>{setCommitPreview(c);setBranchPreview(null);}} onFind={findCommit} onMore={()=>{if(id&&nextOffset!==null)void run("加载历史",()=>loadHistory(id,nextOffset));}} disabled={locked}/>:
           <div className="changes">
             <FileFilter query={fileQuery} scope={fileScope} custom={customSuffix} onChange={filterFiles} count={visibleStaged.length+visibleWork.length+visibleNew.length+visibleConflicts.length} total={stagedRows.length+workRows.length+newRows.length+conflictRows.length}/>

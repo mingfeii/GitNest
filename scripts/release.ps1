@@ -1,6 +1,7 @@
 param(
-    [string]$Tag = "v0.1.0",
-    [switch]$Publish
+    [string]$Tag = "v0.2.0",
+    [switch]$Publish,
+    [string]$HttpProxy
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -24,8 +25,15 @@ try {
     if ($branch -ne "main") { throw "Release must be run on main." }
     $remote = (Invoke-Git remote get-url --push origin).Trim()
     if ($remote -notin @("git@github.com:mingfeii/GitNest.git","https://github.com/mingfeii/GitNest.git","https://github.com/mingfeii/GitNest")) { throw "Unexpected origin: $remote" }
+    # An explicit HTTP proxy uses the equivalent HTTPS URL without editing origin.
+    $transport = "origin"
+    $gitOptions = @()
+    if ($HttpProxy) {
+        $transport = "https://github.com/mingfeii/GitNest.git"
+        $gitOptions = @("-c", "http.proxy=$HttpProxy")
+    }
     # Check authentication and existing remote tag before local mutation.
-    $remoteTag = Invoke-Git ls-remote --tags origin "refs/tags/$Tag"
+    $remoteTag = Invoke-Git @gitOptions ls-remote --tags $transport "refs/tags/$Tag"
     if ($remoteTag) { throw "Remote tag already exists; refusing to overwrite." }
     $localTag = Invoke-Git tag --list $Tag
     if ($localTag) { throw "Local tag already exists; inspect it before retrying." }
@@ -38,7 +46,7 @@ try {
     if ($remaining) { throw "Working tree still has changes; inspect before tagging." }
     Invoke-Git tag -a $Tag -m "GitNest $Tag"
     # Atomic, non-force push: if main or tag is rejected, neither ref is updated.
-    Invoke-Git push --atomic origin "HEAD:refs/heads/main" "refs/tags/$Tag"
+    Invoke-Git @gitOptions push --atomic $transport "HEAD:refs/heads/main" "refs/tags/$Tag"
     Write-Host "Pushed main + $Tag. GitHub Actions will test, build and publish the installer."
     Write-Host "https://github.com/mingfeii/GitNest/actions"
 } finally { Pop-Location }

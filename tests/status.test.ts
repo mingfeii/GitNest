@@ -73,3 +73,27 @@ test("manifest text preserves unknown instead of converting to clean",()=>{
   assert.match(text,/rootOid: unknown/);
   assert.match(text,/reproducible: false/);
 });
+
+import {branchComparison,branchEndpoint,headEndpoint,comparisonRequest,type BranchInfo} from "../src/types/git.ts";
+const branch=(name:string,reference:string,oid="a".repeat(40)):BranchInfo=>({name,reference,oid,remote:reference.startsWith("refs/remotes/"),current:false,upstream:null,tracking:null,pointsAtHead:false,containsHead:false,reflogSource:false,suggestedLocal:null});
+test("branch comparison keeps chosen baseline, target order and full refs",()=>{
+  const a=branch("main","refs/heads/main"), b=branch("origin/main","refs/remotes/origin/main"), c=branch("feature/rtl","refs/heads/feature/rtl");
+  const plan=branchComparison([a,b,c],[b.reference,c.reference,a.reference])!;
+  assert.deepEqual(plan.base,branchEndpoint(b));
+  assert.deepEqual(plan.targets,[branchEndpoint(c),branchEndpoint(a)]);
+  assert.deepEqual(comparisonRequest(plan,1,true),{mode:"compare",left:b.reference,right:a.reference,parent:0,ignoreWhitespace:true});
+});
+test("branch selection drops removed/duplicate refs but keeps refs sharing an OID",()=>{
+  const a=branch("main","refs/heads/main"), b=branch("origin/main","refs/remotes/origin/main");
+  assert.equal(branchComparison([a,b],["refs/heads/deleted",a.reference,a.reference]),null);
+  const plan=branchComparison([a,b],[a.reference,a.reference,b.reference])!;
+  assert.equal(plan.targets.length,1);
+  assert.equal(plan.targets[0].revision,b.reference);
+});
+test("detached comparison pins exact HEAD as A and uses candidate ref as B",()=>{
+  const oid="ab".repeat(20), b=branch("origin/rtl","refs/remotes/origin/rtl",oid);
+  const request=comparisonRequest({base:headEndpoint(oid),targets:[branchEndpoint(b)]},0);
+  assert.equal(request.left,oid);
+  assert.equal(request.right,b.reference);
+  assert.equal(request.mode,"compare");
+});

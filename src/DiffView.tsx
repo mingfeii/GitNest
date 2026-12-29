@@ -2,7 +2,7 @@ import {FileFilter} from "./FileFilter";
 import {fileMatches} from "./experience";
 import type {FileScope} from "./experience";
 import {useMemo,useState,useRef} from "react";
-import type {DiffRequest,DiffMode,DiffListing,DiffFile,DiffPreview} from "./types/git";
+import type {DiffRequest,DiffMode,DiffListing,DiffFile,DiffPreview,ComparisonPlan} from "./types/git";
 import {parsePatch,pairPatch} from "./diff";
 const labels:Record<DiffMode,string>={worktree:"Index → 工作区",staged:"HEAD → Index",compare:"版本 A → B",commit:"父提交 → 提交"};
 const fileLabel=(file:DiffFile)=>file.originalPath?file.originalPath+" → "+file.path:file.path;
@@ -20,7 +20,7 @@ const previewMessages:Record<string,string>={
   "Unmerged file; use Git CLI to inspect the conflict.":"文件尚有冲突，请在终端查看合并差异。"
 };
 const visual=(s:string)=>s.replace(/\r/g,"␍");
-export function DiffView({request,onRequest,listing,file,preview,onCompare,onSelect,disabled}:{request:DiffRequest;onRequest:(r:DiffRequest)=>void;listing:DiffListing|null;file:DiffFile|null;preview:DiffPreview|null;onCompare:()=>void;onSelect:(f:DiffFile)=>void;disabled:boolean}){
+export function DiffView({request,onRequest,listing,file,preview,onCompare,onSelect,disabled,comparison,onComparisonTarget,onManual}:{request:DiffRequest;onRequest:(r:DiffRequest)=>void;listing:DiffListing|null;file:DiffFile|null;preview:DiffPreview|null;onCompare:()=>void;onSelect:(f:DiffFile)=>void;disabled:boolean;comparison:ComparisonPlan|null;onComparisonTarget:(index:number)=>void;onManual:()=>void}){
   const scrollRef=useRef<HTMLDivElement>(null);
   const [filter,setFilter]=useState("");
   const [scope,setScope]=useState<FileScope>("all");
@@ -38,10 +38,16 @@ export function DiffView({request,onRequest,listing,file,preview,onCompare,onSel
   }
   const change=(part:Partial<DiffRequest>)=>onRequest({...request,...part});
   return <div className="diff-view">
+    {comparison&&<div className="comparison-navigation">
+      <div className="comparison-base"><span className="hint">基准 A</span><strong title={comparison.base.revision}>{comparison.base.label}</strong></div>
+      <span aria-hidden="true">→</span>
+      <label className="comparison-target">目标 B <select aria-label="选择比较目标" value={request.right} disabled={disabled} onChange={e=>onComparisonTarget(comparison.targets.findIndex(t=>t.revision===e.target.value))}>{comparison.targets.map((t,i)=><option key={t.revision} value={t.revision}>{i+1}/{comparison.targets.length} · {t.label}</option>)}</select></label>
+      <button className="small" disabled={disabled} onClick={onManual}>手动比较</button>
+    </div>}
     <div className="diff-controls">
-      <select aria-label="比较模式" value={request.mode} disabled={disabled} onChange={e=>change({mode:e.target.value as DiffMode,parent:0})}>{Object.entries(labels).map(([v,t])=><option value={v} key={v}>{t}</option>)}</select>
+      {!comparison&&<><select aria-label="比较模式" value={request.mode} disabled={disabled} onChange={e=>change({mode:e.target.value as DiffMode,parent:0})}>{Object.entries(labels).map(([v,t])=><option value={v} key={v}>{t}</option>)}</select>
       {request.mode==="compare"&&<input aria-label="版本 A" placeholder="A：分支或 commit" value={request.left} disabled={disabled} onChange={e=>change({left:e.target.value})}/>}
-      {(request.mode==="compare"||request.mode==="commit")&&<input aria-label="版本 B / 提交" placeholder="B：分支或 commit" value={request.right} disabled={disabled} onChange={e=>change({right:e.target.value,parent:0})}/>}
+      {(request.mode==="compare"||request.mode==="commit")&&<input aria-label="版本 B / 提交" placeholder="B：分支或 commit" value={request.right} disabled={disabled} onChange={e=>change({right:e.target.value,parent:0})}/>}</>}
       <label className="recursive-choice"><input type="checkbox" checked={request.ignoreWhitespace} disabled={disabled} onChange={e=>change({ignoreWhitespace:e.target.checked})}/>忽略空白</label>
       <button className="primary" disabled={disabled||(request.mode==="compare"&&!request.left.trim())||((request.mode==="compare"||request.mode==="commit")&&!request.right.trim())} onClick={onCompare}>比较</button>
     </div>
@@ -50,7 +56,7 @@ export function DiffView({request,onRequest,listing,file,preview,onCompare,onSel
     <div className="diff-file-panel">
       <div className="diff-list-heading"><strong>文件 {rows.length}/{listing?.files.length??0}</strong><FileFilter query={filter} scope={scope} custom={custom} count={rows.length} total={listing?.files.length??0} onChange={(q,s,c)=>{setFilter(q);setScope(s);setCustom(c);}}/></div>
       <div className="diff-file-list">{rows.map(f=><button key={f.path+"\0"+f.originalPath+"\0"+f.status} className={"diff-file "+(file?.path===f.path&&file?.status===f.status?"selected":"")} disabled={disabled} onClick={()=>onSelect(f)}><span className={"file-code code-"+f.status[0]}>{f.status}</span><span className="diff-path" title={fileLabel(f)}>{fileLabel(f)}</span><small>{f.binary?"BIN":f.added!==null?<><span className="good">+{f.added}</span> <span className="danger">−{f.deleted}</span></>:"—"}</small></button>)}
-      {!rows.length&&<div className="empty-row">{listing?"没有匹配的文件":"请选择版本并比较。"}</div>}</div>
+      {!rows.length&&<div className="empty-row">{listing?(listing.files.length?"没有匹配的文件":listing.left===listing.right?"两个版本指向同一提交，没有文件差异。":"没有文件差异。"):"请选择版本并比较。"}</div>}</div>
     </div>
     <div className="diff-preview-heading"><strong title={file?fileLabel(file):""}>{file?fileLabel(file):"文件预览"}</strong><div>{preview?.kind==="patch"&&<><button title="上一处差异" onClick={()=>jump(-1)}>↑</button><button title="下一处差异" onClick={()=>jump(1)}>↓</button></>}<button className={!side?"active":""} onClick={()=>setSide(false)}>统一</button><button className={side?"active":""} onClick={()=>setSide(true)}>并排</button></div></div>
     {preview?.message&&<p className="diff-note">{previewMessages[preview.message]??preview.message}</p>}

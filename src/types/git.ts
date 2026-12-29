@@ -45,6 +45,19 @@ export interface DiffListing { left:string; right:string; parents:string[]; file
 export interface DiffPreview { kind:"patch"|"untracked"|"summary"; text:string; message:string }
 export const defaultDiff = ():DiffRequest => ({mode:"worktree",left:"",right:"",parent:0,ignoreWhitespace:false});
 
+export interface ComparisonEndpoint { label:string; revision:string }
+export interface ComparisonPlan { base:ComparisonEndpoint; targets:ComparisonEndpoint[] }
+export const branchEndpoint = (branch:BranchInfo):ComparisonEndpoint => ({label:branch.name,revision:branch.reference});
+export const headEndpoint = (oid:string):ComparisonEndpoint => ({label:"Detached HEAD · "+oid.slice(0,12),revision:oid});
+export function branchComparison(branches:BranchInfo[],selection:string[]):ComparisonPlan|null {
+  const byRef=new Map(branches.map(b=>[b.reference,b]));
+  const endpoints=[...new Set(selection)].flatMap(ref=>{const branch=byRef.get(ref);return branch?[branchEndpoint(branch)]:[];});
+  return endpoints.length>=2?{base:endpoints[0],targets:endpoints.slice(1)}:null;
+}
+export function comparisonRequest(plan:ComparisonPlan,index:number,ignoreWhitespace=false):DiffRequest {
+  return {...defaultDiff(),mode:"compare",left:plan.base.revision,right:plan.targets[index].revision,ignoreWhitespace};
+}
+
 export interface ManifestNode {path:string;parentHeadOid:string|null;parentIndexOid:string|null;actualOid:string|null;branch:string|null;initialized:boolean;missing:boolean;dirty:boolean|null;localDirty:boolean|null;versionMismatch:boolean|null;conflict:boolean;childrenUnknown:boolean;issueCount:number}
 export interface VersionManifest {schemaVersion:number;capturedAtUnix:number;repository:string;rootOid:string|null;rootBranch:string|null;rootDirty:boolean;stagedFiles:number;unstagedFiles:number;untrackedFiles:number;conflicts:number;complete:boolean;reproducible:boolean;blockerCount:number;warningCount:number;submodules:ManifestNode[]}
 
