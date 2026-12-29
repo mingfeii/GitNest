@@ -2,7 +2,7 @@
 
 面向 FPGA / ASIC / RTL 工程的个人轻量 Git 桌面工作台。使用本机 Git CLI，不需要在线账号、不实现 Git 协议。
 
-当前阶段：**M5 日常体验、递归版本清单和高级远端升级已实现，v0.2.1 新增文件目录树和页签缓存；新版 Windows 安装及切换窗口流畅度验收待完成。** 详见 [M1](docs/M1.md)、[M2](docs/M2.md)、[M3](docs/M3.md)、[M4](docs/M4.md)、[M5](docs/M5.md) 和 [GitNest-Plan.md](GitNest-Plan.md)。
+当前阶段：**M5 日常体验、递归版本清单和高级远端升级已实现，v0.3.0 新增 Detached HEAD 提交并发布至指定远端分支；新版 Windows 实机验收待完成。** 详见 [M1](docs/M1.md)、[M2](docs/M2.md)、[M3](docs/M3.md)、[M4](docs/M4.md)、[M5](docs/M5.md) 和 [GitNest-Plan.md](GitNest-Plan.md)。
 
 ## M1 功能
 
@@ -22,6 +22,7 @@
 - 完整/缩写哈希或分支名定位；点击和搜索仅预览，不改变 HEAD；复制完整 OID。
 - 可从指定提交创建本地分支，或明确确认后切换至 Detached HEAD。
 - Detached HEAD 显示直接指向、包含当前提交和本地 reflog 来源证据，不猜测唯一原分支。
+- Changes → Detached HEAD 发布：明确选择直接指向或祖先远端分支，预览全部文件、现有待推送提交数和当前远端 OID；复核后暂存、提交并通过普通快进推送更新目标。成功后保持游离 HEAD 并在线验证远端 OID；父仓库需另行暂存/提交子模块指针。推送失败保留已创建的提交以供重试。
 - 所有切换要求工作区干净（含未跟踪与可见 submodule 变化）、复核当前 HEAD/目标 OID，不 force、不自动 stash/reset、不改写远端。
 
 ## M3 多层 Submodule 管理
@@ -52,19 +53,19 @@
 - Versions 页扫描根仓库与所有已知子模块，记录 HEAD、分支、父 HEAD/Index gitlink、实际 OID、dirty/未知状态及可复现性，可导出 JSON/TXT 或复制。清单无绝对路径、URL 或文件内容，不上传；不是原子快照。
 - 高级子模块升级：先独立 Fetch，再根据父本地配置或 Index .gitmodules 与子仓库远端确定本地远端引用，预览并固定 OID，拒绝脏状态或引用变化，确认后仅切换该节点到 detached HEAD，不递归升级、不自动 stage 或 commit。
 
-## v0.2.1 发布
+## v0.3.0 发布
 
 GitHub Actions 在推送版本标签时运行真实 Git 与前端测试、构建 Windows NSIS 安装器并生成 SHA256SUMS.txt，通过后发布 GitHub Release。发布从 main 执行：
 
 ```powershell
-.\scripts\release.ps1 -Publish -Tag v0.2.1
+.\scripts\release.ps1 -Publish -Tag v0.3.0
 # 如需通过本地 HTTP 代理访问 GitHub：
-.\scripts\release.ps1 -Publish -Tag v0.2.1 -HttpProxy http://127.0.0.1:7890
+.\scripts\release.ps1 -Publish -Tag v0.3.0 -HttpProxy http://127.0.0.1:7890
 ```
 
-脚本先检查远端、标签/版本及身份所需的 Git 操作权限，明确提交项目来源文件，创建 tag 并原子推送（不 force）。若远端 main 已存在不兼容历史，推送会拒绝；不要强推。发布流程和安装注意事项见 [v0.2.1 说明](docs/Release-v0.2.1.md)。 [GitHub Actions](https://github.com/mingfeii/GitNest/actions) · [Releases](https://github.com/mingfeii/GitNest/releases)
+脚本先检查远端、标签/版本及身份所需的 Git 操作权限，明确提交项目来源文件，创建 tag 并原子推送（不 force）。若远端 main 已存在不兼容历史，推送会拒绝；不要强推。发布流程和安装注意事项见 [v0.3.0 说明](docs/Release-v0.3.0.md)。 [GitHub Actions](https://github.com/mingfeii/GitNest/actions) · [Releases](https://github.com/mingfeii/GitNest/releases)
 
-如果版本 tag 已存在但未触发 Actions，不必删除或重新创建 tag：在 GitHub Actions 左侧选择 Windows release → Run workflow → Branch: main → tag: v0.2.1（或其他已有版本标签）。工作流检出该标签的源码而非 main 最新源码，执行完整测试、构建和发布；不存在或版本不匹配的标签会失败。该手动入口须先将更新后的工作流推送至默认分支。
+如果版本 tag 已存在但未触发 Actions，不必删除或重新创建 tag：在 GitHub Actions 左侧选择 Windows release → Run workflow → Branch: main → tag: v0.3.0（或其他已有版本标签）。工作流检出该标签的源码而非 main 最新源码，执行完整测试、构建和发布；不存在或版本不匹配的标签会失败。该手动入口须先将更新后的工作流推送至默认分支。
 
 本机开发/打包：
 
@@ -128,7 +129,7 @@ npm.cmd run tauri build
 - 只添加信任的仓库；Git hooks、credential helper、SSH、远端 helper 沿用本机配置。
 - GUI 无任意 shell/Git 参数接口，参数按独立 argv 传给 Git，文件 pathspec 使用字面语义；写入前重新验证登记仓库及状态。
 - 不自动 stash、reset、clean、merge、rebase、强制 push 或提交；M1 Pull 保守要求工作区干净。
-- Detached HEAD 不允许 Commit/Push；分叉、冲突或其他 Git 操作进行中时，请在终端处理。
+- Detached HEAD 的普通 Commit/Push 仍禁用；Changes 的专用发布入口可显式选择可快进远端分支，预检、暂存当前全部修改、提交并非强制推送。远端变化、冲突、嵌套子模块修改均阻止操作。分叉时请在终端处理。
 - 认证交互无法完成时，用外部终端完成 SSH/凭据配置后重试。日志遮盖常见 URL userinfo 和 query/fragment，但第三方程序的任意输出不保证完全脱敏；不要直接公开日志。
 - 非 UTF-8 的状态路径拒绝解析并提示终端处理，避免错误路径写入。
 - 操作在后台线程执行，M1 同一时刻仅运行一个 Git 操作；没有网络命令超时/取消与实时流式输出，运行中界面可查看状态，直到 Git 返回前不能开始其他操作。

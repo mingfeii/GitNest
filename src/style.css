@@ -85,3 +85,5 @@
 .file-load-more{display:block;width:calc(100% - 16px);margin:7px 8px;font-size:12px}
 
 .last-refresh{color:#8da5b9;white-space:nowrap;font-variant-numeric:tabular-nums;flex-shrink:0}
+
+.detached-publish{display:flex;flex-direction:column;gap:9px;border:1px solid #765e36;background:#30291f;border-radius:6px;padding:10px}.detached-publish h2{color:#efd19d}.detached-publish select{width:100%;min-width:0}.detached-publish button{white-space:normal}

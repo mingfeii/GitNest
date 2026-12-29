@@ -4,7 +4,7 @@ import {FileList,FileViewToggle,useFileViewMode} from "./FileList";
 import type {FileViewMode} from "./FileList";
 import {fileMatches} from "./experience";
 import type {FileScope} from "./experience";
-import type {VersionManifest} from "./types/git";
+import type {VersionManifest,DetachedTarget} from "./types/git";
 import { DiffView, DiffDetails } from "./DiffView";
 import {defaultDiff,comparisonRequest} from "./types/git";
 import type {DiffRequest,DiffListing,DiffFile,DiffPreview,ComparisonPlan} from "./types/git";
@@ -59,6 +59,8 @@ export function App() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [logsOpen, setLogsOpen] = useState(false);
   const [message, setMessage] = useState("");
+  const [detachedTargets,setDetachedTargets]=useState<DetachedTarget[]|null>(null);
+  const [detachedRef,setDetachedRef]=useState("");
   const [selectedStaged, setSelectedStaged] = useState<string[]>([]);
   const [selectedWork, setSelectedWork] = useState<string[]>([]);
   const [selectedUntracked, setSelectedUntracked] = useState<string[]>([]);
@@ -167,7 +169,7 @@ export function App() {
     setSubTree(data);loadedPages.current.add("submodules");
   }
   async function refresh(target: string, page:typeof tab=tab) {
-    loadedPages.current.clear();clearVersions();clearDiff();setManifest(null);
+    loadedPages.current.clear();clearVersions();clearDiff();setManifest(null);setDetachedTargets(null);setDetachedRef("");
     try {
       const data = report(await git.status(target), target);
       if (!data) throw new Error("Git 未返回状态");
@@ -190,7 +192,7 @@ export function App() {
   }
   async function applySettings(data: Settings | null, page:typeof tab=tab==="diff"?"changes":tab) {
     if (!data) throw new Error("未返回仓库列表");
-    setSettings(data); setStatus(null);setLastRefresh(null); setMessage(""); setRemote(""); clearSelection(); clearVersions();
+    setDetachedTargets(null);setDetachedRef("");setSettings(data); setStatus(null);setLastRefresh(null); setMessage(""); setRemote(""); clearSelection(); clearVersions();
     setBranchSelection([]);setComparison(null);
     loadedPages.current.clear();setTab(page);setDiffRequest(defaultDiff());clearDiff();setManifest(null);
     if (data.selected) await refresh(data.selected,page);
@@ -226,6 +228,38 @@ export function App() {
     const snapshot=status, msg=message;
     setPending({title:"确认提交",label:"提交",details:repo!.path+"\n分支："+snapshot.branch+"\nHEAD："+short(snapshot.oid)+"\n\n将提交全部 "+stagedRows.length+" 个已暂存文件：\n"+stagedRows.map(c=>c.path).join("\n")+"\n\n"+msg,
       action:()=>mutate("提交",()=>git.commit(id,msg,snapshot),true)});
+  }
+  function readDetachedTargets(){
+    if(!id||locked||!status?.oid||status.branch)return;
+    void run("读取可推送分支",async()=>{
+      const targets=report(await git.detachedTargets(id),id);
+      if(!targets)throw new Error("未返回远端分支");
+      setDetachedTargets(targets);setDetachedRef("");
+    });
+  }
+  function previewDetached(){
+    if(!id||locked||!status?.oid||status.branch||!detachedRef||(status.changes.length>0&&!message.trim()))return;
+    const ref=detachedRef,msg=message;
+    void run("预检游离 HEAD 发布",async()=>{
+      const plan=report(await git.previewDetached(id,ref),id);
+      if(!plan)throw new Error("未返回发布计划");
+      const details=repo!.path+"\n当前游离 HEAD："+plan.head+"\n目标："+plan.target.remote+" / "+plan.target.destination+"\n远端当前提交："+plan.target.oid+"\n"+plan.urls.join("\n")+"\n\n已有待推送提交："+plan.outgoing+" 个\n将暂存并提交全部 "+plan.changes.length+" 个当前修改（含未跟踪文件、筛选隐藏项；不包含忽略文件）：\n"+plan.changes.map(c=>(c.untracked?"[新文件] ":c.index+c.worktree+" ")+(c.originalPath?c.originalPath+" → ":"")+c.path).join("\n")+"\n\n"+(plan.changes.length?"提交说明："+msg+"\n\n":"")+"仅更新所选远端分支（非强制推送），保持 Detached HEAD。不修改父仓库的 Index 或提交。执行时复核 HEAD、Index、文件状态和远端版本；文件内容以执行时为准。若提交成功但推送失败，保留本地提交，可重新选择目标重试。";
+      setPending({title:"确认游离 HEAD 提交并推送",label:plan.changes.length?"暂存、提交并推送":"推送已有提交",details,action:async()=>{
+        let result;
+        try{result=report(await git.publishDetached(id,ref,plan.fingerprint,msg),id);}
+        catch(e){try{await refresh(id);}catch{}throw e;}
+        if(!result){try{await refresh(id);}catch{}throw new Error("未返回发布结果；请检查 HEAD 和远端");}
+        if(result.committed)setMessage("");
+        let refreshError="";
+        try{await refresh(id);}catch(e){refreshError="；状态刷新失败："+String(e);}
+        if(result.verified){
+          setNotice({kind:refreshError?"error":"success",text:"远端已验证："+result.remote+"/"+result.destination.replace("refs/heads/","")+" = "+short(result.oid)+refreshError});
+        }else{
+          setNotice({kind:"error",text:(result.committed?"本地提交已保留 "+short(result.oid)+"；":"")+(result.pushed?"推送已执行但未验证：":"未确认推送成功：")+(result.warning??"请检查日志")+refreshError});
+          setLogsOpen(true);
+        }
+      }});
+    });
   }
   function push() {
     if(!id || !status?.oid || !remote) return;
@@ -367,7 +401,7 @@ export function App() {
           </div>)}
           {!settings.repos.length && <div className="sidebar-empty">尚未添加仓库</div>}
         </div>
-        <div className="sidebar-bottom">GitNest v0.2.1 · M5</div>
+        <div className="sidebar-bottom">GitNest v0.3.0 · M5</div>
       </aside>
       <main className="main">
         <div className="main-heading"><div><h1>{tab==="changes"?"Changes":tab==="branches"?"Branches":tab==="history"?"History":tab==="diff"?"Diff":tab==="manifest"?"Versions":"Submodules"}</h1><span className="muted">{repo?.name ?? "Local repositories"}</span></div>
@@ -397,7 +431,15 @@ export function App() {
         {tab==="manifest"&&repo?<div className="version-details"><h2>版本清单</h2><p className="hint">记录当前仓库及递归子模块实际版本，不会自动 stage、提交或上传。未知子树和本地修改会在清单中标记。</p><p className="hint">快捷键：Ctrl+P 搜索 · Alt+1～6 切换页面 · F5 刷新 · Ctrl+Enter 提交确认。</p></div>:tab==="diff"&&repo?<DiffDetails listing={diffListing} file={diffFile} preview={diffPreview} disabled={locked} copy={s=>void copySubText(s)}/>:tab==="submodules"&&repo?<SubmoduleDetails key={selectedSub??"none"} node={flattenSubmodules(subTree?.nodes??[]).find(n=>n.key===selectedSub)??null} disabled={locked} onPlan={previewSubmodules} copy={s=>void copySubText(s)} openRepo={openSubmoduleRepo} upgrade={upgradeSubmodule} compare={(key,left,right)=>openSubmoduleRepo(key,{...defaultDiff(),mode:"compare",left,right})}/>:tab!=="changes"&&status?<VersionDetails key={((tab==="branches"?branchPreview?.reference:commitPreview?.oid)??"none")+":"+tab} branch={tab==="branches"?branchPreview:null} commit={tab==="history"?commitPreview:null} status={status} locked={locked} switchTo={requestSwitch} copy={oid=>void copyOid(oid)} onHead={locateHead} onDiff={oid=>openDiff({...defaultDiff(),mode:"commit",right:oid})} onCompareHead={oid=>openDiff({...defaultDiff(),mode:"compare",left:oid,right:status.oid??""})}/>:<div className="commit-panel"><h2>提交</h2><label>提交说明<textarea value={message} onChange={e=>setMessage(e.target.value)} placeholder="描述本次改动…" disabled={locked || !status} rows={5}/></label>
           <div className="commit-count">将提交全部 {stagedRows.length} 个已暂存文件{hiddenStaged>0?"（含 "+hiddenStaged+" 个隐藏文件）":""}</div>
           <button className="primary full" disabled={locked || !status?.branch || !message.trim() || !stagedRows.length || !!conflictRows.length} onClick={commit}>Commit</button>
-          {status && !status.branch && <p className="warning">Detached HEAD：请在 Branches / History 创建或切换本地分支。</p>}
+          {status && !status.branch && <section className="detached-publish">
+            <h2>Detached HEAD 发布</h2>
+            <p className="hint">将全部当前修改提交，并推送至明确选择的远端分支。保持游离 HEAD；父仓库需另行提交子模块指针。</p>
+            <button disabled={locked||!status.oid} onClick={readDetachedTargets}>{detachedTargets?"重新读取候选分支":"读取可推送分支"}</button>
+            {detachedTargets&&<><label>目标远端分支<select aria-label="Detached HEAD 推送目标" value={detachedRef} disabled={locked} onChange={e=>setDetachedRef(e.target.value)}><option value="">请选择远端分支</option>{detachedTargets.map(t=><option key={t.reference} value={t.reference}>{t.reference.replace("refs/remotes/","")} · {t.direct?"直接指向":"祖先 / 待推送提交"}</option>)}</select></label>
+            {!detachedTargets.length&&<p className="warning">没有可快进的候选分支；请先 Fetch 并检查版本。</p>}
+            <button className="primary full" disabled={locked||!detachedRef||!!conflictRows.length||!!status.changes.length&&!message.trim()} onClick={previewDetached}>{status.changes.length?"暂存、提交并推送…":"推送游离 HEAD…"} </button></>}
+            <p className="hint">预检会在线确认远端分支未变化；分叉、冲突或嵌套子模块修改会阻止操作。</p>
+          </section>}
           {status && !pullEnabled && <p className="hint">Pull：需要干净工作区、有效 HEAD 和已配置上游。</p>}
         </div>}
       </aside>

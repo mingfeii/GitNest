@@ -5,6 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -20,8 +21,10 @@ impl Fixture {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = fixture_base().join(format!("gitnest-fixture-{}-{n}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = fixture_base().join(format!("gitnest-fixture-{}-{n}-{seq}", std::process::id()));
+        fs::create_dir(&root).unwrap();
         Self(root)
     }
     fn dir(&self, name: &str) -> PathBuf {
@@ -1080,4 +1083,117 @@ fn m5_manifest_and_pinned_remote_upgrade() {
     );
     assert_eq!(after.submodules[0].version_mismatch, Some(true));
     assert_eq!(cmd(&parent, &["diff", "--cached", "--name-only"]), "");
+}
+
+#[test]
+fn detached_publish_real_remote_and_retry() {
+    let f = Fixture::new();
+    let local = f.dir("detached local");
+    let bare = f.dir("detached remote.git");
+    fs::create_dir(&local).unwrap();
+    cmd(&local, &["init", "-b", "main"]);
+    identity(&local);
+    cmd(
+        &f.0,
+        &["init", "--bare", "-b", "main", bare.to_str().unwrap()],
+    );
+    let direct = std::env::var_os("GITNEST_FIXTURE_EXT").is_some();
+    let url = if direct {
+        cmd(&local, &["config", "protocol.ext.allow", "always"]);
+        format!(
+            "ext::git %s {}",
+            bare.to_str()
+                .unwrap()
+                .replace('\\', "/")
+                .replace('%', "%%")
+                .replace(' ', "% ")
+        )
+    } else {
+        bare.to_str().unwrap().to_string()
+    };
+    cmd(&local, &["remote", "add", "origin", &url]);
+    fs::write(local.join("rtl.sv"), "old").unwrap();
+    fs::write(local.join(".gitignore"), "ignored.tmp\n").unwrap();
+    cmd(&local, &["add", "--", "rtl.sv", ".gitignore"]);
+    cmd(&local, &["commit", "-m", "initial"]);
+    cmd(&local, &["push", "origin", "main:main", "main:other"]);
+    cmd(&local, &["fetch", "origin"]);
+    let initial = cmd(&local, &["rev-parse", "HEAD"]);
+    cmd(&local, &["checkout", "--detach", &initial]);
+    let mut g = Git::new();
+    let root = g.root(&local).unwrap();
+    let targets = g.detached_targets(&root).unwrap();
+    assert_eq!(targets.iter().filter(|t| t.direct).count(), 2);
+    let target = "refs/remotes/origin/main";
+    fs::write(root.join("rtl.sv"), "modified").unwrap();
+    fs::write(root.join("new module.sv"), "new").unwrap();
+    fs::write(root.join("ignored.tmp"), "ignore").unwrap();
+    let plan = g.detached_plan(&root, target).unwrap();
+    assert_eq!(plan.changes.len(), 2);
+    assert_eq!(plan.outgoing, 0);
+    assert_eq!(plan.urls.len(), 1);
+    // Remote branch deleted between preview and confirmation: refuse before staging.
+    cmd(&bare, &["update-ref", "-d", "refs/heads/main"]);
+    assert!(g
+        .publish_detached(&root, target, &plan.fingerprint, "change")
+        .is_err());
+    assert!(g.status(&root).unwrap().changes.iter().all(|c| !c.staged()));
+    assert_eq!(cmd(&local, &["rev-parse", "HEAD"]), initial);
+    cmd(&bare, &["update-ref", "refs/heads/main", &initial]);
+    // Additional untracked file changes the confirmation fingerprint.
+    fs::write(root.join("extra.sv"), "extra").unwrap();
+    assert!(g
+        .publish_detached(&root, target, &plan.fingerprint, "change")
+        .is_err());
+    fs::remove_file(root.join("extra.sv")).unwrap();
+    let plan = g.detached_plan(&root, target).unwrap();
+    let result = g
+        .publish_detached(&root, target, &plan.fingerprint, "RTL update")
+        .unwrap_or_else(|e| panic!("{e}; logs: {:?}", g.logs));
+    assert!(
+        result.committed && result.pushed && result.verified,
+        "{:?}",
+        result
+    );
+    assert_eq!(result.remote, "origin");
+    assert_eq!(result.destination, "refs/heads/main");
+    assert_eq!(cmd(&bare, &["rev-parse", "main"]), result.oid);
+    assert_eq!(cmd(&bare, &["rev-parse", "other"]), initial);
+    assert_eq!(cmd(&local, &["rev-parse", "HEAD"]), result.oid);
+    assert!(g.status(&root).unwrap().branch.is_none());
+    assert!(g.status(&root).unwrap().changes.is_empty());
+    assert_eq!(cmd(&bare, &["show", "main:new module.sv"]), "new");
+    assert!(!cmd(&bare, &["ls-tree", "--name-only", "main"]).contains("ignored.tmp"));
+    // A receive-only hidden ref rejects the push but remains visible to ls-remote.
+    // The local detached commit must survive and can be retried without another commit.
+    fs::write(root.join("rtl.sv"), "retry").unwrap();
+    cmd(&bare, &["config", "receive.hideRefs", "refs/heads/main"]);
+    let rejected = g.detached_plan(&root, target).unwrap();
+    let result = g
+        .publish_detached(&root, target, &rejected.fingerprint, "local only")
+        .unwrap();
+    assert!(
+        result.committed && !result.pushed && !result.verified,
+        "{:?}",
+        result
+    );
+    assert!(result.warning.is_some());
+    let next = cmd(&root, &["rev-parse", "HEAD"]);
+    assert_eq!(next, result.oid);
+    assert!(g.status(&root).unwrap().changes.is_empty());
+    cmd(&bare, &["config", "--unset", "receive.hideRefs"]);
+    let retry = g.detached_plan(&root, target).unwrap();
+    assert_eq!(retry.outgoing, 1);
+    assert!(retry.changes.is_empty());
+    let result = g
+        .publish_detached(&root, target, &retry.fingerprint, "")
+        .unwrap();
+    assert!(!result.committed && result.verified);
+    assert_eq!(result.oid, next);
+    assert_eq!(cmd(&bare, &["rev-parse", "main"]), next);
+    // An older detached checkout may not overwrite the now-advanced branch.
+    cmd(&root, &["checkout", "--detach", &initial]);
+    fs::write(root.join("rtl.sv"), "older edit").unwrap();
+    assert!(g.detached_plan(&root, target).is_err());
+    assert!(g.status(&root).unwrap().changes.iter().all(|c| !c.staged()));
 }

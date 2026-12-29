@@ -1,5 +1,5 @@
 param(
-    [string]$Tag = "v0.2.1",
+    [string]$Tag = "v0.3.0",
     [switch]$Publish,
     [string]$HttpProxy
 )

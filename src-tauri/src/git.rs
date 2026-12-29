@@ -602,3 +602,8 @@ pub use diff::{DiffFile, DiffListing, DiffPreview};
 mod manifest;
 #[cfg(feature = "desktop")]
 pub use manifest::VersionManifest;
+
+#[path = "detached.rs"]
+mod detached;
+#[cfg(feature = "desktop")]
+pub use detached::{DetachedPlan, DetachedResult, DetachedTarget};

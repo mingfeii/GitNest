@@ -1,7 +1,9 @@
 use crate::git::{
     BranchListing, CommitInfo, CommitPage, Git, Log, PushTarget, Status, SwitchRequest,
 };
-use crate::git::{DiffFile, DiffListing, DiffPreview, DiffRequest};
+use crate::git::{
+    DetachedPlan, DetachedResult, DetachedTarget, DiffFile, DiffListing, DiffPreview, DiffRequest,
+};
 use crate::git::{RemoteUpgradePlan, VersionManifest};
 use crate::git::{SubmodulePlan, SubmoduleReport, SubmoduleRequest, SubmoduleTree};
 use serde::{Deserialize, Serialize};
@@ -212,6 +214,40 @@ async fn commit_changes(
             oid.as_deref(),
             &index_snapshot,
         )
+    })
+    .await
+}
+#[tauri::command]
+async fn detached_targets(
+    state: State<'_, Shared>,
+    id: String,
+) -> Result<Reply<Vec<DetachedTarget>>, String> {
+    execute(state.inner().clone(), move |store, git| {
+        git.detached_targets(&store.root(&id)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn preview_detached(
+    state: State<'_, Shared>,
+    id: String,
+    reference: String,
+) -> Result<Reply<DetachedPlan>, String> {
+    execute(state.inner().clone(), move |store, git| {
+        git.detached_plan(&store.root(&id)?, &reference)
+    })
+    .await
+}
+#[tauri::command]
+async fn publish_detached(
+    state: State<'_, Shared>,
+    id: String,
+    reference: String,
+    fingerprint: String,
+    message: String,
+) -> Result<Reply<DetachedResult>, String> {
+    execute(state.inner().clone(), move |store, git| {
+        git.publish_detached(&store.root(&id)?, &reference, &fingerprint, &message)
     })
     .await
 }
@@ -476,6 +512,9 @@ pub fn run() {
             repo_status,
             change_stage,
             commit_changes,
+            detached_targets,
+            preview_detached,
+            publish_detached,
             fetch_remote,
             pull_ff,
             preview_push,

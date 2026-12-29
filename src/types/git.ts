@@ -2,6 +2,9 @@ export interface Repo { id: string; path: string; name: string }
 export interface Settings { repos: Repo[]; selected: string | null }
 export interface Change { path: string; originalPath: string | null; index: string; worktree: string; conflict: boolean; untracked: boolean; submodule: boolean }
 export interface Status { branch: string | null; oid: string | null; upstream: string | null; ahead: number | null; behind: number | null; changes: Change[]; remotes: string[]; upstreamRemote: string | null; upstreamRef: string | null; indexSnapshot: string }
+export interface DetachedTarget {reference:string;remote:string;destination:string;oid:string;direct:boolean}
+export interface DetachedPlan {target:DetachedTarget;head:string;urls:string[];changes:Change[];outgoing:number;fingerprint:string}
+export interface DetachedResult {oid:string;remote:string;destination:string;committed:boolean;pushed:boolean;verified:boolean;warning:string|null}
 export interface PushTarget { branch: string; remote: string; destination: string; urls: string[]; setUpstream: boolean }
 export interface GitLog { command: string; exitCode: number | null; durationMs: number; output: string }
 export interface Reply<T> { ok: boolean; data: T | null; message: string | null; logs: GitLog[]; durationMs: number }

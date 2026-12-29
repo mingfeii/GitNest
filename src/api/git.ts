@@ -1,9 +1,12 @@
-import type {VersionManifest,RemoteUpgradePlan} from "../types/git";
+import type {VersionManifest,RemoteUpgradePlan,DetachedTarget,DetachedPlan,DetachedResult} from "../types/git";
 import type { DiffRequest, DiffFile, DiffListing, DiffPreview } from "../types/git";
 import { invoke } from "@tauri-apps/api/core";
 import type { Reply, Settings, Status, PushTarget, BranchListing, CommitPage, CommitInfo, SwitchRequest, SubmoduleTree, SubmoduleRequest, SubmodulePlan, SubmoduleReport } from "../types/git";
 
 export const git = {
+  detachedTargets:(id:string)=>invoke<Reply<DetachedTarget[]>>("detached_targets",{id}),
+  previewDetached:(id:string,reference:string)=>invoke<Reply<DetachedPlan>>("preview_detached",{id,reference}),
+  publishDetached:(id:string,reference:string,fingerprint:string,message:string)=>invoke<Reply<DetachedResult>>("publish_detached",{id,reference,fingerprint,message}),
   previewUpgrade:(id:string,key:string)=>invoke<Reply<RemoteUpgradePlan>>("preview_remote_upgrade",{id,key}),
   applyUpgrade:(id:string,key:string,fingerprint:string)=>invoke<Reply<null>>("apply_remote_upgrade",{id,key,fingerprint}),
   manifest:(id:string)=>invoke<Reply<VersionManifest>>("version_manifest",{id}),
